@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0b1320">
+  <title>Fondo Costa Asturias — Carta Batimétrica Offline</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <section class="map-stage" aria-label="Carta batimétrica y sustratos de Asturias">
+      <div id="map"></div>
+
+      <div class="map-top-left">
+        <div class="map-top-controls">
+          <div id="mode-switcher" class="mode-switch" role="group" aria-label="Modo de visualización del mapa">
+            <button type="button" id="mode-fondos-btn" class="mode-switch-btn is-active" aria-pressed="true">Fondos</button>
+            <button type="button" id="mode-3d-btn" class="mode-switch-btn" aria-pressed="false">3D</button>
+          </div>
+
+          <button
+            type="button"
+            id="legend-toggle-btn"
+            class="map-pill-btn"
+            aria-expanded="false"
+            aria-controls="map-legend"
+          >
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2 4.5L8 2l6 2.5L8 7 2 4.5zm0 3.5L8 10.5 14 8M2 11.5L8 14l6-2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Leyenda</span>
+          </button>
+
+          <button
+            type="button"
+            id="night-btn"
+            class="map-pill-btn map-pill-icon"
+            aria-pressed="false"
+            aria-label="Modo visión nocturna"
+            title="Modo visión nocturna"
+          >
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M12.6 9.8A5.4 5.4 0 0 1 6.2 3.4a5.5 5.5 0 1 0 6.4 6.4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="wakelock-btn"
+            class="map-pill-btn map-pill-icon"
+            aria-pressed="false"
+            aria-label="Mantener pantalla encendida"
+            title="Mantener pantalla encendida"
+          >
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="clean-ui-btn"
+            class="map-pill-btn map-pill-icon"
+            aria-pressed="false"
+            aria-label="Limpiar interfaz"
+            title="Limpiar interfaz"
+          >
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13.2 2.2L8.2 7.2M6.4 5.4l3.6 3.6M6.4 5.4L2.2 9.8l4 4L10 9M3.6 11.2l1.8-1.8M4.9 12.5l1.8-1.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="map-legend" class="map-legend" role="region" aria-label="Leyenda de sustratos y capas" hidden>
+          <div class="legend-grid">
+            <span><i class="dot dot-rock"></i>Roca</span>
+            <span><i class="dot dot-sand"></i>Arena</span>
+            <span><i class="dot dot-coarse"></i>Grava</span>
+            <span><i class="dot dot-mud"></i>Fango</span>
+            <span><i class="dot dot-mixed"></i>Mixto</span>
+            <span><i class="dot dot-rough"></i>Relieve z12+</span>
+          </div>
+          <div class="legend-section">
+            <button
+              type="button"
+              id="physical-layer-toggle"
+              class="legend-switch-btn"
+              role="switch"
+              aria-checked="false"
+            >
+              <span class="legend-switch-text">
+                <span class="legend-switch-label">Capa física</span>
+                <span id="physical-layer-note" class="legend-switch-note" hidden>Solo 2D</span>
+              </span>
+              <span class="legend-switch-track" aria-hidden="true">
+                <span class="legend-switch-thumb"></span>
+              </span>
+            </button>
+            <div id="physical-legend-grid" class="legend-grid legend-physical-grid" hidden>
+              <span><i class="dot dot-phys-forest"></i>Bosque</span>
+              <span><i class="dot dot-phys-meadow"></i>Pradera</span>
+              <span><i class="dot dot-phys-beach"></i>Playa</span>
+              <span><i class="dot dot-phys-rock"></i>Roca/acant.</span>
+              <span><i class="dot dot-phys-wetland"></i>Marisma/ríos</span>
+              <span><i class="dot dot-phys-pier"></i>Muelle/senda</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="map-top-right">
+        <p id="status-badge" class="status-pill" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text">Cargando carta…</span>
+        </p>
+      </div>
+
+      <div class="thumb-rail" role="group" aria-label="Controles de mapa para pulgar izquierdo">
+        <button type="button" id="zoom-in-btn" class="rail-btn" aria-label="Acercar mapa" title="Acercar">
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" id="zoom-out-btn" class="rail-btn" aria-label="Alejar mapa" title="Alejar">
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M4.5 10h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" id="gps-btn" class="rail-btn rail-btn-gps" aria-label="Mi posición GPS" title="Mi posición GPS">
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="10" cy="10" r="1.6" fill="currentColor"/>
+            <path d="M10 2.5v2.5M10 15v2.5M2.5 10H5M15 10h2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" id="reset-view-btn" class="rail-btn rail-btn-text" aria-label="Vista Asturias" title="Vista Asturias">
+          <span>AST</span>
+        </button>
+      </div>
+
+      <section id="tide-3d-panel" class="tide-3d-panel" aria-label="Control de marea sobre relieve 3D" hidden>
+        <div class="tide-3d-head">
+          <div class="tide-3d-readout">
+            <strong id="tide-3d-value" class="tide-3d-val">2,2 m</strong>
+            <span id="tide-3d-phase" class="tide-3d-phase">Llenante</span>
+          </div>
+          <div class="tide-3d-actions">
+            <button
+              type="button"
+              id="tide-3d-badge"
+              class="tide-3d-badge is-live"
+              aria-expanded="false"
+              aria-controls="tide-3d-sim-drawer"
+              title="Desplegar selector de fecha y hora de marea"
+            >
+              <span id="tide-3d-badge-text">Ahora</span>
+              <span class="tide-3d-badge-caret" aria-hidden="true">▾</span>
+            </button>
+            <button type="button" id="tide-3d-now-btn" class="tide-3d-now-btn is-active" title="Volver al reloj actual y limpiar simulación">Ahora</button>
+          </div>
+        </div>
+
+        <div id="tide-3d-sim-meta" class="tide-3d-sim-meta" hidden></div>
+
+        <div id="tide-3d-sim-drawer" class="tide-3d-sim-drawer" hidden>
+          <div class="tide-sim-inputs">
+            <input id="tide-sim-date" class="tide-sim-input" type="date" aria-label="Fecha simulada de marea">
+            <input id="tide-sim-time" class="tide-sim-input" type="time" aria-label="Hora simulada de marea">
+          </div>
+          <div class="tide-sim-shortcuts" role="group" aria-label="Atajos rápidos de tiempo de marea">
+            <button type="button" class="tide-sim-chip" data-tide-shortcut="add-1h">+1h</button>
+            <button type="button" class="tide-sim-chip" data-tide-shortcut="add-3h">+3h</button>
+            <button type="button" class="tide-sim-chip" data-tide-shortcut="next-low">Próx. Baja</button>
+            <button type="button" class="tide-sim-chip" data-tide-shortcut="next-high">Próx. Plea</button>
+          </div>
+        </div>
+
+        <p id="tide-3d-sim-note" class="tide-3d-sim-note" hidden>Astronómica · sin efecto meteo</p>
+
+        <div class="tide-3d-slider-wrap">
+          <input
+            id="tide-3d-slider"
+            type="range"
+            min="0"
+            max="4.5"
+            step="0.1"
+            value="2.2"
+            aria-label="Nivel de marea sobre cero hidrográfico en metros"
+          >
+          <div class="tide-3d-scale" aria-hidden="true">
+            <span>0,0 m Bajamar</span>
+            <span>4,5 m Pleamar</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="map-attrib">
+        <span>MDT05 © IGN/CNIG · EMODnet CC BY 4.0 · © OSM · </span>
+        <button type="button" id="licenses-open-btn" class="map-attrib-btn" aria-haspopup="dialog" aria-controls="licenses-modal">Licencias</button>
+      </div>
+    </section>
+
+    <main class="control-dock" aria-label="Panel de diagnóstico y simulación de lance">
+      <div class="dock-inner">
+        <div class="dock-col dock-col-info">
+          <div class="location-bar">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M10.7 10.7L14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+              <input
+                id="place-search"
+                type="search"
+                inputmode="search"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="Buscar playa, cabo, puerto o villa…"
+                aria-label="Buscar topónimo costero de Asturias"
+                aria-autocomplete="list"
+                aria-controls="search-results"
+                aria-expanded="false"
+              >
+              <button type="button" id="search-clear-btn" class="search-clear" aria-label="Limpiar búsqueda" hidden>×</button>
+              <ul id="search-results" class="popover-list search-results" role="listbox" aria-label="Sugerencias de topónimos" hidden></ul>
+            </div>
+
+            <div class="fav-wrap">
+              <button
+                type="button"
+                id="favorites-toggle-btn"
+                class="fav-btn"
+                aria-expanded="false"
+                aria-controls="favorites-popover"
+                aria-label="Pesqueros favoritos"
+                title="Favoritos"
+              >
+                <span class="fav-star" aria-hidden="true">★</span>
+                <span id="fav-count" class="fav-count" hidden>0</span>
+              </button>
+
+              <div id="favorites-popover" class="popover-panel favorites-popover" role="dialog" aria-label="Pesqueros guardados" hidden>
+                <div class="popover-head">
+                  <span>Pesqueros guardados</span>
+                </div>
+                <div class="fav-save-row">
+                  <input
+                    id="fav-name-input"
+                    type="text"
+                    maxlength="42"
+                    autocomplete="off"
+                    placeholder="Nombre del pesquero actual…"
+                    aria-label="Nombre para guardar punto actual"
+                  >
+                  <button type="button" id="fav-save-btn" class="fav-save-btn">Guardar</button>
+                </div>
+                <p id="fav-hint" class="fav-hint" hidden></p>
+                <ul id="fav-list" class="fav-list"></ul>
+              </div>
+            </div>
+          </div>
+
+          <section class="diagnostic-card" aria-live="polite">
+            <div class="substrate-head">
+              <span id="substrate-swatch" class="swatch" aria-hidden="true"></span>
+              <div class="substrate-title-wrap">
+                <h1 id="substrate-title">Selecciona un punto costero</h1>
+              </div>
+              <span id="risk-badge" class="risk-badge risk-none">Sin punto</span>
+            </div>
+            <p id="substrate-detail" class="detail">Pulsa en cualquier punto del litoral, usa GPS (⊕) o busca una playa para analizar fondo y enroque.</p>
+            <p id="depth-readout" class="depth-readout" hidden></p>
+            <div id="tide-readout" class="tide-readout" title="Estimación astronómica aproximada respecto a Gijón (sin corrección meteorológica)">
+              <div class="tide-row tide-row-main">
+                <span id="tide-summary" class="tide-summary">Marea: calculando…</span>
+                <span id="tide-offset" class="tide-offset"></span>
+              </div>
+              <div class="tide-row tide-row-sub">
+                <span id="tide-index" class="tide-index"></span>
+                <span id="tide-twelfths" class="tide-twelfths"></span>
+              </div>
+            </div>
+            <p id="retrieve-warning" class="retrieve-warning" role="status" hidden></p>
+          </section>
+        </div>
+
+        <section class="dock-col cast-card" aria-label="Simulación de lance">
+          <div class="cast-quick-row">
+            <div class="dist-chips" role="group" aria-label="Distancias rápidas de lance">
+              <button type="button" class="dist-chip is-active" data-dist="0" aria-pressed="true">0 m</button>
+              <button type="button" class="dist-chip" data-dist="40" aria-pressed="false">40 m</button>
+              <button type="button" class="dist-chip" data-dist="80" aria-pressed="false">80 m</button>
+              <button type="button" class="dist-chip" data-dist="120" aria-pressed="false">120 m</button>
+            </div>
+            <span id="cast-readout" class="cast-readout">0 m · 000° N</span>
+          </div>
+
+          <div class="slider-stack">
+            <label class="slider-row">
+              <span class="slider-label">Dist.</span>
+              <input id="dist-input" type="range" min="0" max="300" step="1" value="0" aria-label="Distancia de lance en metros">
+              <strong id="dist-val" class="slider-val">0 m</strong>
+            </label>
+            <div class="slider-row slider-row-bearing">
+              <label for="bearing-input" class="slider-label">Rumbo</label>
+              <input id="bearing-input" type="range" min="0" max="359" step="1" value="0" aria-label="Rumbo de lance en grados">
+              <button
+                type="button"
+                id="compass-btn"
+                class="compass-btn"
+                aria-pressed="false"
+                aria-label="Apuntar rumbo con brújula"
+                title="Apuntar rumbo con brújula"
+              >
+                <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                  <polygon points="10,4.2 12.2,10 10,9 7.8,10" fill="currentColor"/>
+                  <polygon points="10,15.8 7.8,10 10,11 12.2,10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <strong id="bearing-val" class="slider-val">000° N</strong>
+            </div>
+          </div>
+
+          <div class="telemetry-bar">
+            <button type="button" id="coord-readout" class="coord-readout" title="Copiar coordenadas" aria-label="Copiar coordenadas" disabled>—</button>
+            <span class="telemetry-hint">Arrastra el objetivo en mapa</span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <div
+      id="licenses-modal"
+      class="licenses-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="licenses-modal-title"
+      hidden
+    >
+      <div class="licenses-dialog">
+        <header class="licenses-head">
+          <h2 id="licenses-modal-title">Licencias y atribución de datos</h2>
+          <button type="button" id="licenses-close-btn" class="licenses-close-btn" aria-label="Cerrar licencias">×</button>
+        </header>
+
+        <div class="licenses-body">
+          <section class="licenses-item">
+            <h3>IGN / CNIG (MDT05 y MDT25)</h3>
+            <p>
+              Modelo Digital del Terreno 5 m costero (<strong>MDT05</strong>) y 25 m interior (MDT25) © Instituto Geográfico Nacional (IGN/CNIG).
+              Licencia: <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+            </p>
+            <p class="licenses-meta">
+              Transformación a PMTiles: unificación al Cero Hidrográfico de Gijón, codificación Terrarium PNG en <code>asturias-terrain-dem.pmtiles</code>, extracción de curvas vectoriales en <code>asturias-contours.pmtiles</code> y derivación de rugosidad intermareal en <code>asturias-detalle-costa.pmtiles</code>.
+            </p>
+          </section>
+
+          <section class="licenses-item">
+            <h3>EMODnet Bathymetry y EMODnet Geology</h3>
+            <p>
+              Batimetría marina continua (<strong>EMODnet Bathymetry</strong>, <code>emodnet__mean</code> LAT) y sustratos marinos 1:250k (EMODnet Geology — compilación IGME / IEO-CSIC).
+              Licencia: <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+            </p>
+            <p class="licenses-meta">
+              Transformación a PMTiles: recorte geográfico al litoral asturiano, fusión batimétrica continua (-30 m a 0 m LAT) en <code>asturias-terrain-dem.pmtiles</code> y generación de isobatas sumergidas vectoriales en <code>asturias-contours.pmtiles</code>.
+            </p>
+          </section>
+
+          <section class="licenses-item">
+            <h3>OpenStreetMap, Protomaps y motor local</h3>
+            <p>
+              Cartografía base offline, rías y topónimos © Colaboradores de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> (<a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL 1.0</a>), empaquetado PMTiles vía Protomaps (BSD-3). Renderizado local con MapLibre GL JS y PMTiles JS (BSD-3).
+            </p>
+          </section>
+
+          <div class="licenses-warning" role="note">
+            <strong>Aviso de uso recreativo:</strong> esta carta, el relieve 3D, las isobatas sumergidas y la marea astronómica offline tienen carácter exclusivamente orientativo para pesca recreativa desde costa y <strong>no son aptos para navegación marítima</strong>.
+          </div>
+        </div>
+
+        <footer class="licenses-foot">
+          <a href="ATTRIBUTION.md" target="_blank" rel="noopener noreferrer">Ver atribución completa (ATTRIBUTION.md)</a>
+          <button type="button" id="licenses-ok-btn" class="licenses-ok-btn">Cerrar</button>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/maplibre-gl.js" defer></script>
+  <script src="vendor/pmtiles.js" defer></script>
+  <script src="js/tide.js" defer></script>
+  <script src="js/viewer-3d.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>
