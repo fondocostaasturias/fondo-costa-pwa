@@ -1898,3 +1898,13 @@ input[type="range"] {
 .app-shell.is-clean-ui .map-top-controls > :not(#clean-ui-btn) {
   display: none;
 }
+
+.nav-modal { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(11, 19, 32, 0.85); padding: 1rem; }
+.nav-modal__box { max-width: 26rem; background: #132033; color: #e6edf5; border: 1px solid #2c425e; border-radius: 10px; padding: 1.25rem; }
+.nav-modal__box h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+.nav-modal__box p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.45; }
+.nav-modal__links { font-size: 0.82rem; opacity: 0.85; }
+.nav-modal__links a { color: #7cc4fa; }
+.nav-modal__box button { width: 100%; padding: 0.6rem; border: 0; border-radius: 6px; background: #2b7de9; color: #fff; font-weight: 600; cursor: pointer; }
+
+.nav-modal[hidden] { display: none; }

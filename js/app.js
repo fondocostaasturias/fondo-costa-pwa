@@ -3505,3 +3505,15 @@
 
   init();
 })();
+
+(() => {
+  const KEY = "fondo_costa_nav_ack_v1";
+  const modal = document.getElementById("nav-disclaimer-modal");
+  const btn = document.getElementById("nav-disc-accept");
+  if (!modal || !btn) return;
+  if (!localStorage.getItem(KEY)) modal.hidden = false;
+  btn.addEventListener("click", () => {
+    localStorage.setItem(KEY, "1");
+    modal.hidden = true;
+  });
+})();
