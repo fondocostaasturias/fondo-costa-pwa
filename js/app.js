@@ -87,6 +87,9 @@
   let mapLoaded = false;
   let mapErrorMsg = "";
   let mapInitFailed = false;
+  let mapErrorRecoverable = false;
+  let mapErrorSourceId = "";
+  let mapErrorTileRecovered = false;
   let placeMarkers = [];
   let targetMarker = null;
   let targetMarkerEl = null;
@@ -2805,6 +2808,8 @@
       this.url = url;
       this.fullBuffer = null;
       this.fullBufferPromise = null;
+      this.fullBufferCooldownUntil = 0;
+      this.mustReload = false;
       this.useQuerySlice = isNativeCapacitor();
     }
 
@@ -2831,6 +2836,9 @@
     async loadFullBuffer() {
       if (this.fullBuffer) return this.fullBuffer;
       if (!this.fullBufferPromise) {
+        if (Date.now() < this.fullBufferCooldownUntil) {
+          throw new Error(`Reintento pausado al cargar ${this.shortName()}`);
+        }
         const fetchOpts = this.useQuerySlice ? { cache: "no-store" } : {};
         const attempt = async (retriesLeft) => {
           try {
@@ -2849,10 +2857,14 @@
         this.fullBufferPromise = attempt(2)
           .then((buf) => {
             this.fullBuffer = buf;
+            this.fullBufferCooldownUntil = 0;
             return buf;
           })
           .catch((err) => {
             this.fullBufferPromise = null;
+            if (!isAbortLikeError(err)) {
+              this.fullBufferCooldownUntil = Date.now() + 5000;
+            }
             throw err;
           });
       }
@@ -2927,21 +2939,38 @@
       const headers = new Headers();
       headers.set("Range", `bytes=${offset}-${offset + length - 1}`);
       try {
-        let resp = await fetch(this.url, { signal, headers });
+        const fetchOpts = this.mustReload
+          ? { signal, headers, cache: "reload" }
+          : { signal, headers };
+        let resp = await fetch(this.url, fetchOpts);
 
-        if (offset === 0 && resp.status === 416) {
-          const contentRange = resp.headers.get("Content-Range");
-          if (!contentRange || !contentRange.startsWith("bytes */")) {
-            throw new Error(`Rango inválido (416) en ${this.shortName()}`);
-          }
-          const actualLength = Number(contentRange.slice(8));
-          if (!Number.isFinite(actualLength) || actualLength <= 0) {
-            throw new Error(`Tamaño inválido (416) en ${this.shortName()}`);
+        if (resp.status === 416) {
+          let retryHeaders = headers;
+          if (offset === 0) {
+            const contentRange = resp.headers.get("Content-Range");
+            const actualLength =
+              contentRange && contentRange.startsWith("bytes */")
+                ? Number(contentRange.slice(8))
+                : NaN;
+            if (Number.isFinite(actualLength) && actualLength > 0) {
+              retryHeaders = new Headers({ Range: `bytes=0-${actualLength - 1}` });
+            }
           }
           resp = await fetch(this.url, {
             signal,
-            headers: { Range: `bytes=0-${actualLength - 1}` }
+            cache: "reload",
+            headers: retryHeaders
           });
+
+          if (resp.status === 416) {
+            this.mustReload = true;
+            if (typeof pmtiles !== "undefined" && pmtiles.EtagMismatch) {
+              throw new pmtiles.EtagMismatch(`Rango inválido (416) en ${this.shortName()}`);
+            }
+            const err416 = new Error(`HTTP 416 cargando ${this.shortName()}`);
+            err416.noFullBufferFallback = true;
+            throw err416;
+          }
         }
 
         if (resp.status >= 300) {
@@ -2978,7 +3007,13 @@
         };
       } catch (err) {
         if (isAbortLikeError(err)) throw err;
+        if (signal && signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
         if (typeof pmtiles !== "undefined" && pmtiles.EtagMismatch && err instanceof pmtiles.EtagMismatch) {
+          throw err;
+        }
+        if (err && err.noFullBufferFallback) {
           throw err;
         }
         return this.getSliceFromFullBuffer(offset, length, signal);
@@ -3016,13 +3051,56 @@
     return name === "AbortError" || /aborted|abort/i.test(msg);
   }
 
-  function reportMapError(reason, fatal = false) {
+  function reportMapError(reason, fatal = false, options = {}) {
     const clean = String(reason || "error de mapa").trim();
     const shortMsg = clean.length > 96 ? `${clean.slice(0, 93)}…` : clean;
     mapErrorMsg = shortMsg;
-    if (fatal) mapInitFailed = true;
+    if (fatal) {
+      mapInitFailed = true;
+      mapErrorRecoverable = false;
+      mapErrorSourceId = "";
+    } else {
+      mapErrorRecoverable = options.recoverable !== false;
+      mapErrorSourceId = mapErrorRecoverable && options.sourceId ? String(options.sourceId) : "";
+    }
+    mapErrorTileRecovered = false;
     console.error("[fondo-costa mapa]", clean);
     setStatus(`Mapa: ${shortMsg}`, true);
+  }
+
+  function hasActiveErroredTiles(sourceId = "") {
+    const cachesBySource = map && map.style && map.style.sourceCaches;
+    if (!cachesBySource) return false;
+    const ids = sourceId ? [sourceId] : Object.keys(cachesBySource);
+    for (const id of ids) {
+      const sc = cachesBySource[id];
+      const tiles = sc && sc._tiles;
+      if (!tiles) continue;
+      for (const key in tiles) {
+        if (tiles[key] && tiles[key].state === "errored") {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function clearMapError() {
+    if (mapInitFailed || !mapErrorRecoverable || !mapErrorMsg) return;
+    if (!mapErrorTileRecovered || hasActiveErroredTiles(mapErrorSourceId)) return;
+    mapErrorMsg = "";
+    mapErrorRecoverable = false;
+    mapErrorSourceId = "";
+    mapErrorTileRecovered = false;
+    if (statusBadge && statusBadge.classList.contains("is-error")) {
+      if (is3DModeActive()) {
+        setStatus("Relieve 3D activo");
+      } else if (geoData) {
+        setStatus(`Offline · ${geoData.features.length} polígonos`);
+      } else {
+        setStatus("Carta 2D · Fondos");
+      }
+    }
   }
 
   function initMap() {
@@ -3069,18 +3147,22 @@
         const err = e && e.error ? e.error : e;
         if (isAbortLikeError(err)) return;
         const detail = err && err.message ? err.message : (typeof err === "string" ? err : "error de teselas");
-        const src = e && e.sourceId ? `${e.sourceId}: ` : "";
-        reportMapError(`${src}${detail}`, false);
+        const srcId = e && e.sourceId ? String(e.sourceId) : "";
+        const src = srcId ? `${srcId}: ` : "";
+        reportMapError(`${src}${detail}`, false, { recoverable: true, sourceId: srcId });
       });
 
       const canvas = map.getCanvas();
       if (canvas) {
         canvas.addEventListener("webglcontextlost", (ev) => {
           ev.preventDefault();
-          reportMapError("contexto WebGL perdido", false);
+          reportMapError("contexto WebGL perdido", false, { recoverable: false });
         });
         canvas.addEventListener("webglcontextrestored", () => {
           mapErrorMsg = "";
+          mapErrorRecoverable = false;
+          mapErrorSourceId = "";
+          mapErrorTileRecovered = false;
           if (geoData) {
             setStatus(`Offline · ${geoData.features.length} polígonos`);
           } else {
@@ -3146,7 +3228,17 @@
         }
       });
 
-      map.on("idle", syncPlaceLabels);
+      map.on("sourcedata", (e) => {
+        if (!mapErrorMsg || !mapErrorRecoverable || mapInitFailed) return;
+        if (!e || !e.tile || e.tile.state !== "loaded") return;
+        if (mapErrorSourceId && e.sourceId !== mapErrorSourceId) return;
+        mapErrorTileRecovered = true;
+      });
+
+      map.on("idle", () => {
+        clearMapError();
+        syncPlaceLabels();
+      });
 
       map.on("click", (e) => {
         if (e.originalEvent?.target?.closest?.(".target-drag-handle")) return;
