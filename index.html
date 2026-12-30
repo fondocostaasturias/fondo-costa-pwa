@@ -404,7 +404,12 @@
   <div class="nav-modal__box" role="dialog" aria-modal="true" aria-labelledby="nav-disc-title">
     <h2 id="nav-disc-title">Aviso de uso orientativo</h2>
     <p>Uso orientativo para pesca recreativa desde costa. <strong>No apto para navegación marítima</strong> ni sustituye cartas náuticas oficiales o mareas meteorológicas.</p>
-    <p class="nav-modal__links"><a href="ATTRIBUTION.md">Atribuciones</a> · <a href="LICENSE">Licencia MIT</a></p>
+    <div class="nav-modal__tabs" role="tablist" aria-label="Información legal">
+      <button type="button" class="nav-modal__tab is-active" data-doc="summary">Aviso</button>
+      <button type="button" class="nav-modal__tab" data-doc="ATTRIBUTION.md">Atribuciones</button>
+      <button type="button" class="nav-modal__tab" data-doc="LICENSE">Licencia MIT</button>
+    </div>
+    <div id="nav-disc-doc" class="nav-modal__doc" hidden></div>
     <button id="nav-disc-accept" type="button">Aceptar y continuar</button>
   </div>
 </div>

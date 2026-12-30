@@ -3517,3 +3517,99 @@
     modal.hidden = true;
   });
 })();
+
+(() => {
+  const modal = document.getElementById("nav-disclaimer-modal");
+  const panel = document.getElementById("nav-disc-doc");
+  if (!modal || !panel) return;
+  const tabs = Array.from(modal.querySelectorAll(".nav-modal__tab"));
+  const cache = new Map();
+
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const safeHref = (url) => {
+    const trimmed = url.trim();
+    if (/^(https?:\/\/|[\w./-]+)/i.test(trimmed) && !/^javascript:/i.test(trimmed)) {
+      return esc(trimmed);
+    }
+    return "#";
+  };
+  const renderInline = (raw) => {
+    let s = esc(raw);
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) =>
+      `<a href="${safeHref(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    );
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\$([^$]+)\$/g, (_, expr) =>
+      `<code>${expr.replace(/_\{?([^}]+)\}?/g, "$1")}</code>`
+    );
+    return s;
+  };
+  const renderMd = (md) => {
+    const lines = md.split(/\r?\n/);
+    const out = [];
+    let inList = false;
+    const closeList = () => {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        const nextNonEmpty = lines.slice(i + 1).find((l) => l.trim() !== "");
+        if (inList && nextNonEmpty && /^[-*]\s+/.test(nextNonEmpty.trim())) continue;
+        closeList();
+        continue;
+      }
+      if (/^###\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h3>${renderInline(trimmed.replace(/^###\s+/, ""))}</h3>`);
+      } else if (/^##\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h2>${renderInline(trimmed.replace(/^##\s+/, ""))}</h2>`);
+      } else if (/^#\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h1>${renderInline(trimmed.replace(/^#\s+/, ""))}</h1>`);
+      } else if (/^[-*]\s+/.test(trimmed)) {
+        if (!inList) {
+          out.push("<ul>");
+          inList = true;
+        }
+        out.push(`<li>${renderInline(trimmed.replace(/^[-*]\s+/, ""))}</li>`);
+      } else {
+        closeList();
+        out.push(`<p>${renderInline(trimmed)}</p>`);
+      }
+    }
+    closeList();
+    return out.join("");
+  };
+
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", async () => {
+      const doc = tab.dataset.doc;
+      tabs.forEach((t) => t.classList.toggle("is-active", t === tab));
+      if (!doc || doc === "summary") {
+        panel.hidden = true;
+        panel.innerHTML = "";
+        return;
+      }
+      panel.hidden = false;
+      panel.innerHTML = "<p>Cargando…</p>";
+      try {
+        if (!cache.has(doc)) {
+          const res = await fetch(doc);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          cache.set(doc, await res.text());
+        }
+        const text = cache.get(doc);
+        panel.innerHTML = doc.endsWith(".md") ? renderMd(text) : `<pre>${esc(text)}</pre>`;
+      } catch {
+        panel.innerHTML = `<p>No se pudo cargar el documento. <a href="${esc(doc)}" target="_blank" rel="noopener">Abrir archivo</a></p>`;
+      }
+    });
+  });
+})();

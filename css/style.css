@@ -1908,3 +1908,14 @@ input[type="range"] {
 .nav-modal__box button { width: 100%; padding: 0.6rem; border: 0; border-radius: 6px; background: #2b7de9; color: #fff; font-weight: 600; cursor: pointer; }
 
 .nav-modal[hidden] { display: none; }
+
+.nav-modal__tabs { display: flex; gap: 0.4rem; margin: 0 0 0.75rem; flex-wrap: wrap; }
+.nav-modal__tab { padding: 0.35rem 0.65rem; border: 1px solid #2c425e; border-radius: 6px; background: #0d1624; color: #cbd8e6; font-size: 0.82rem; cursor: pointer; }
+.nav-modal__tab.is-active { background: #1e3a5f; color: #fff; border-color: #4b83c4; }
+.nav-modal__doc { max-height: min(45vh, 22rem); overflow: auto; margin: 0 0 0.85rem; padding: 0.75rem; border-radius: 8px; background: #0b1320; border: 1px solid #22354d; font-size: 0.82rem; line-height: 1.45; }
+.nav-modal__doc pre { margin: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.nav-modal__doc h1, .nav-modal__doc h2, .nav-modal__doc h3 { margin: 0.6rem 0 0.3rem; font-size: 0.92rem; }
+.nav-modal__doc ul { margin: 0.25rem 0 0.5rem 1.1rem; padding: 0; }
+.nav-modal__doc a { color: #7cc4fa; }
+
+.nav-modal__doc code { padding: 0.05rem 0.3rem; border-radius: 4px; background: #162438; font-size: 0.78rem; }
