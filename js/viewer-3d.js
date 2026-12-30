@@ -63,6 +63,7 @@
   const DEM_SPIKE_PREFILTER_M = 90.0;
   const DEM_SPIKE_SPREAD_MULT = 2.5;
   const DEM_ANOMALOUS_TILES_LIMIT = 64;
+  const DEM_DECODE_FAIL_REPORT_THRESHOLD = 2;
   const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const textDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
 
@@ -184,6 +185,7 @@
   let demPmtiles = null;
   let contoursPmtiles = null;
   let demErrorReported = false;
+  let demConsecutiveDecodeFailures = 0;
 
   let currentTideM = 2.2;
   let tideMode = "live"; // "live" | "time" | "manual"
@@ -898,8 +900,12 @@
           detectCanvasGetImageDataCorrupted();
         }
         const resp = await archive.getZxy(z, x, y);
-        if (!resp || !resp.data || !resp.data.byteLength) {
+        if (!resp) {
           cacheDemTile(key, null);
+          return null;
+        }
+        if (!resp.data || !resp.data.byteLength) {
+          console.warn("[fondo-costa 3D] DEM tile vacío:", key);
           return null;
         }
 
@@ -908,7 +914,33 @@
 
         if (!elev) {
           const blob = new Blob([resp.data], { type: "image/png" });
-          const bmp = await createExactImageBitmap(blob);
+          let bmp = null;
+          try {
+            bmp = await createExactImageBitmap(blob);
+          } catch (decodeErr) {
+            const isAbort =
+              decodeErr && (decodeErr.name === "AbortError" || /aborted|abort/i.test(decodeErr.message || ""));
+            if (isAbort) throw decodeErr;
+            const bytes = resp.data instanceof Uint8Array ? resp.data : new Uint8Array(resp.data);
+            const hasPngSig = bytes.byteLength >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b);
+            console.warn("[fondo-costa 3D] DEM tile no decodificable:", key, {
+              byteLength: bytes.byteLength,
+              hasPngSig,
+              name: decodeErr && decodeErr.name ? decodeErr.name : "Error",
+              message: decodeErr && decodeErr.message ? decodeErr.message : String(decodeErr)
+            });
+            const hasDecodedTiles =
+              demDiagnostics.decodePathCounts["png-native"] > 0 ||
+              demDiagnostics.decodePathCounts.videoframe > 0 ||
+              demDiagnostics.decodePathCounts.canvas2d > 0;
+            if (!hasDecodedTiles) {
+              demConsecutiveDecodeFailures++;
+              if (demConsecutiveDecodeFailures >= DEM_DECODE_FAIL_REPORT_THRESHOLD) {
+                throw decodeErr;
+              }
+            }
+            return null;
+          }
           try {
             elev = await decodeBitmapViaVideoFrame(bmp);
             if (elev) {
@@ -945,13 +977,18 @@
         }
 
         cacheDemTile(key, elev);
+        demConsecutiveDecodeFailures = 0;
+        if (demErrorReported) {
+          demErrorReported = false;
+          syncStatusBadge();
+        }
         return elev;
       } catch (err) {
         const isAbort = err && (err.name === "AbortError" || /aborted|abort/i.test(err.message || ""));
-        if (!silent && !isAbort && !demErrorReported) {
+        if (!silent && !isAbort && active && !demErrorReported) {
           demErrorReported = true;
           const detail = err && err.message ? err.message : String(err || "error cargando DEM");
-          console.error("[fondo-costa 3D] Error leyendo DEM:", err);
+          console.error("[fondo-costa 3D] Error leyendo DEM:", key, err);
           if (bridge && typeof bridge.setStatus === "function") {
             bridge.setStatus(`Relieve 3D: ${detail}`, true);
           }
@@ -2340,6 +2377,7 @@
     const doActivate = () => {
       active = true;
       demErrorReported = false;
+      demConsecutiveDecodeFailures = 0;
       const isTimeSim = isClockTimeSimulated();
       const ts = getClockTimestamp();
       tideMode = isTimeSim ? "time" : "live";
@@ -2408,6 +2446,8 @@
     const { map } = bridge;
 
     active = false;
+    demErrorReported = false;
+    demConsecutiveDecodeFailures = 0;
     setTideDrawerOpen(false);
     clearTideDebounce();
     if (liveRefreshTimer) {
