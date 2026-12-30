@@ -514,6 +514,18 @@
         for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
           elev[i] = (pixels[p] * 256.0 + pixels[p + 1] + pixels[p + 2] / 256.0) - 32768.0;
         }
+        let minE = Infinity, maxE = -Infinity, nanE = 0, lowAlpha = 0, jumps = 0;
+        for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
+          const v = elev[i];
+          if (!Number.isFinite(v)) { nanE++; continue; }
+          if (v < minE) minE = v;
+          if (v > maxE) maxE = v;
+          if (pixels[p + 3] < 255) lowAlpha++;
+          if (i > 0 && Math.abs(v - elev[i - 1]) > 80) jumps++;
+        }
+        if (nanE || lowAlpha || jumps > 25 || minE < -120 || maxE > 1500) {
+          console.warn("[3D-DEM-DIAG]", key, { minE, maxE, nanE, lowAlpha, jumps });
+        }
         cacheDemTile(key, elev);
         return elev;
       } catch (err) {
@@ -1050,7 +1062,7 @@
       out32[i] = encodeTerrariumRgba32(remapTerrainElevation(elev[i]));
     }
 
-    if (false && terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
+    if (terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
       terrainRenderCtx.putImageData(reusableTerrainImageData, 0, 0);
       return terrainRenderCanvas.transferToImageBitmap();
     }
