@@ -2831,13 +2831,22 @@
     async loadFullBuffer() {
       if (this.fullBuffer) return this.fullBuffer;
       if (!this.fullBufferPromise) {
-        this.fullBufferPromise = fetch(this.url, { cache: "no-store" })
-          .then((resp) => {
+        const fetchOpts = this.useQuerySlice ? { cache: "no-store" } : {};
+        const attempt = async (retriesLeft) => {
+          try {
+            const resp = await fetch(this.url, fetchOpts);
             if (!resp.ok) {
               throw new Error(`HTTP ${resp.status} al cargar ${this.shortName()}`);
             }
-            return resp.arrayBuffer();
-          })
+            return await resp.arrayBuffer();
+          } catch (err) {
+            if (retriesLeft <= 0 || isAbortLikeError(err)) throw err;
+            await new Promise((r) => setTimeout(r, 400));
+            return attempt(retriesLeft - 1);
+          }
+        };
+
+        this.fullBufferPromise = attempt(2)
           .then((buf) => {
             this.fullBuffer = buf;
             return buf;
