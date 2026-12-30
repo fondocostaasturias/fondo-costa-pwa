@@ -202,7 +202,7 @@
       </section>
 
       <div class="map-attrib">
-        <span>MDT05 © IGN/CNIG · EMODnet CC BY 4.0 · © OSM · </span>
+        <span>MDT05/25 © IGN/CNIG · EMODnet CC BY 4.0 · © OSM · </span>
         <button type="button" id="licenses-open-btn" class="map-attrib-btn" aria-haspopup="dialog" aria-controls="licenses-modal">Licencias</button>
       </div>
     </section>
@@ -360,7 +360,7 @@
               Licencia: <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
             </p>
             <p class="licenses-meta">
-              Transformación a PMTiles: unificación al Cero Hidrográfico de Gijón, codificación Terrarium PNG en <code>asturias-terrain-dem.pmtiles</code>, extracción de curvas vectoriales en <code>asturias-contours.pmtiles</code> y derivación de rugosidad intermareal en <code>asturias-detalle-costa.pmtiles</code>.
+              Transformación a PMTiles: unificación al Cero Hidrográfico de Gijón (LAT), codificación Terrarium PNG en <code>asturias-terrain-dem.pmtiles</code> (z8–14), extracción de curvas vectoriales en <code>asturias-contours.pmtiles</code> (z8–14) y derivación de rugosidad intermareal en <code>asturias-detalle-costa.pmtiles</code> (z10–15).
             </p>
           </section>
 
@@ -371,19 +371,29 @@
               Licencia: <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
             </p>
             <p class="licenses-meta">
-              Transformación a PMTiles: recorte geográfico al litoral asturiano, fusión batimétrica continua (-30 m a 0 m LAT) en <code>asturias-terrain-dem.pmtiles</code> y generación de isobatas sumergidas vectoriales en <code>asturias-contours.pmtiles</code>.
+              Transformación: recorte geográfico al litoral asturiano y simplificación a 5 decimales en <code>asturias-fondos.geojson</code> (169 polígonos), fusión batimétrica continua (-30 m a 0 m LAT) en <code>asturias-terrain-dem.pmtiles</code> y generación de isobatas sumergidas vectoriales en <code>asturias-contours.pmtiles</code>.
             </p>
           </section>
 
           <section class="licenses-item">
             <h3>OpenStreetMap, Protomaps y motor local</h3>
             <p>
-              Cartografía base offline, rías y topónimos © Colaboradores de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> (<a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL 1.0</a>), empaquetado PMTiles vía Protomaps (BSD-3). Renderizado local con MapLibre GL JS y PMTiles JS (BSD-3).
+              Cartografía base offline (<code>asturias.pmtiles</code>, z0–14), sustratos estuáricos de rías (<code>asturias-rias.geojson</code>, 162 polígonos, equivalencia funcional orientativa a partir de etiquetas OSM sin solapamiento con EMODnet) y topónimos (<code>toponimos-costa.json</code>, 211 entradas) © Colaboradores de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> (<a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL 1.0</a>), complementados en zooms bajos con Natural Earth (dominio público) y empaquetados con Protomaps (BSD-3-Clause).
+            </p>
+            <p class="licenses-meta">
+              Renderizado local en <code>vendor/</code> con MapLibre GL JS v4.7.1 y PMTiles JS v3.2.0 (BSD-3-Clause). Código fuente propio bajo licencia MIT (<code>LICENSE</code>), que no se extiende a <code>vendor/</code> ni a <code>data/</code>.
+            </p>
+          </section>
+
+          <section class="licenses-item">
+            <h3>Marea astronómica offline (<code>js/tide.js</code>)</h3>
+            <p>
+              Síntesis armónica local de 9 constituyentes (<code>M2, S2, N2, K2, K1, O1, P1, Q1, M4</code>) calibrados de forma orientativa para Gijón (<code>-5,66°</code>, referencia técnica IHO / FES2014, LEGOS/CNES), con ajuste lineal por longitud (<code>~11 min/grado</code> entre <code>-7,2°</code> y <code>-4,4°</code>), índice estimado (20–120) y regla de los doceavos, sin corrección meteorológica ni rango de dato oficial.
             </p>
           </section>
 
           <div class="licenses-warning" role="note">
-            <strong>Aviso de uso recreativo:</strong> esta carta, el relieve 3D, las isobatas sumergidas y la marea astronómica offline tienen carácter exclusivamente orientativo para pesca recreativa desde costa y <strong>no son aptos para navegación marítima</strong>.
+            <strong>Aviso de uso recreativo y no afiliación:</strong> esta carta, la equivalencia orientativa de rías (OSM), el relieve 3D, las estimaciones de profundidad, las isobatas sumergidas y la marea astronómica offline tienen carácter exclusivamente orientativo para pesca recreativa desde costa y <strong>no son aptos para navegación marítima</strong>. Proyecto independiente sin respaldo ni relación oficial con los organismos citados.
           </div>
         </div>
 

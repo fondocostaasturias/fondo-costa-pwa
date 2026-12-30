@@ -1,8 +1,9 @@
-const CACHE_NAME = "fondo-costa-v17";
+const CACHE_NAME = "fondo-costa-v18";
 const ASSETS = [
   "./",
   "./index.html",
   "./ATTRIBUTION.md",
+  "./LICENSE",
   "./manifest.webmanifest",
   "./css/style.css",
   "./js/tide.js",
@@ -22,8 +23,8 @@ const ASSETS = [
 // PMTiles de relieve 3D y curvas: NO se precachean en modo Fondos;
 // se cachean bajo demanda la primera vez que se entra en modo 3D con soporte Range 206 offline.
 const ON_DEMAND_PMTILES_SUFFIXES = [
-  "./data/asturias-terrain-dem.pmtiles",
-  "./data/asturias-contours.pmtiles"
+  "/data/asturias-terrain-dem.pmtiles",
+  "/data/asturias-contours.pmtiles"
 ];
 
 const inflightOnDemandCache = new Map();

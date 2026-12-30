@@ -1,7 +1,7 @@
 {
   "name": "Fondo Costa Asturias",
   "short_name": "FondoCosta",
-  "description": "Consulta offline de sustratos marinos en la costa de Asturias (EMODnet Geology CC BY 4.0).",
+  "description": "Carta offline de sustratos marinos, relieve costero 3D y marea astronómica en Asturias (IGN/CNIG, EMODnet, OSM).",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
