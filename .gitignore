@@ -1,5 +1,72 @@
+# --- OS & editors ---
 .DS_Store
+.DS_Store?
+._*
 Thumbs.db
-*.log
-*.tmp
+ehthumbs.db
+Desktop.ini
 *~
+*.swp
+*.swo
+*.swn
+.vscode/
+.vscode-test/
+.idea/
+*.sublime-workspace
+*.sublime-project
+
+# --- Logs, temp & backups ---
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.cache
+.cache/
+
+# --- Secrets, keys & local configs ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.secret
+
+# --- Archives & accidental dumps ---
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.sql
+*.sqlite
+*.sqlite3
+
+# --- Tooling / build artifacts ---
+node_modules/
+dist/
+build/
+out/
+coverage/
+.nyc_output/
+.parcel-cache/
+.vite/
+.turbo/
+
+# --- Explicit allowlist for static PWA & cartography ---
+!data/
+!data/**/*.pmtiles
+!data/**/*.geojson
+!data/**/*.json
+!LICENSE
+!ATTRIBUTION.md
