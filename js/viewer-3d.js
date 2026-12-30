@@ -1050,7 +1050,7 @@
       out32[i] = encodeTerrariumRgba32(remapTerrainElevation(elev[i]));
     }
 
-    if (terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
+    if (false && terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
       terrainRenderCtx.putImageData(reusableTerrainImageData, 0, 0);
       return terrainRenderCanvas.transferToImageBitmap();
     }
