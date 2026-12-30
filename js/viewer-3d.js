@@ -57,6 +57,13 @@
   const SEA_SURF_RAMP_M = 0.6;
   const SEA_TERRAIN_FACTOR = 3.0;
   const SEA_TERRAIN_TRANSITION_M = 4.0;
+  const DEM_VALID_MIN_M = -120.0;
+  const DEM_VALID_MAX_M = 3000.0;
+  const DEM_SPIKE_MIN_DIFF_M = 120.0;
+  const DEM_SPIKE_PREFILTER_M = 90.0;
+  const DEM_SPIKE_SPREAD_MULT = 2.5;
+  const DEM_ANOMALOUS_TILES_LIMIT = 64;
+  const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const textDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
 
   const CONTOUR_BADGES = [
@@ -194,6 +201,18 @@
   const contoursTileCache = new Map();
   const contoursTilePending = new Map();
   const toponymByIconId = new Map();
+  const anomalousTileKeys = new Set();
+  const demDiagnostics = {
+    canvasGetImageDataCorrupted: null,
+    decodePathCounts: {
+      "png-native": 0,
+      videoframe: 0,
+      canvas2d: 0
+    },
+    sanitizedPixels: 0,
+    anomalousTiles: []
+  };
+  const sanitizeNeighborsBuf = new Float64Array(8);
 
   let decodeCanvas = null;
   let decodeCtx = null;
@@ -201,8 +220,6 @@
   let renderCtx = null;
   let reusableImageData = null;
   let reusableRgba32 = null;
-  let terrainRenderCanvas = null;
-  let terrainRenderCtx = null;
   let reusableTerrainImageData = null;
   let reusableTerrainRgba32 = null;
   let fallbackTerrainImageData = null;
@@ -381,10 +398,394 @@
       reusableTerrainImageData = new ImageData(DEM_TILE_SIZE, DEM_TILE_SIZE);
       reusableTerrainRgba32 = new Uint32Array(reusableTerrainImageData.data.buffer);
     }
-    if (!terrainRenderCtx && typeof OffscreenCanvas !== "undefined") {
-      terrainRenderCanvas = new OffscreenCanvas(DEM_TILE_SIZE, DEM_TILE_SIZE);
-      terrainRenderCtx = terrainRenderCanvas.getContext("2d");
+  }
+
+  function detectCanvasGetImageDataCorrupted() {
+    if (demDiagnostics.canvasGetImageDataCorrupted !== null) {
+      return demDiagnostics.canvasGetImageDataCorrupted;
     }
+    try {
+      const size = 5;
+      let canvas = null;
+      if (typeof OffscreenCanvas !== "undefined") {
+        canvas = new OffscreenCanvas(size, size);
+      } else if (typeof document !== "undefined") {
+        canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+      }
+      const ctx = canvas ? canvas.getContext("2d", { willReadFrequently: true }) : null;
+      if (!ctx) return null;
+      for (let i = 0; i < size * size; i++) {
+        const base = i * 4;
+        ctx.fillStyle = `rgb(${base},${base + 1},${base + 2})`;
+        ctx.fillRect(i % size, Math.floor(i / size), 1, 1);
+      }
+      const data = ctx.getImageData(0, 0, size, size).data;
+      let corrupted = false;
+      for (let i = 0; i < size * size * 4; i++) {
+        if (i % 4 !== 3 && data[i] !== i) {
+          corrupted = true;
+          break;
+        }
+      }
+      demDiagnostics.canvasGetImageDataCorrupted = corrupted;
+      return corrupted;
+    } catch {
+      return null;
+    }
+  }
+
+  function getDemDiagnostics() {
+    if (demDiagnostics.canvasGetImageDataCorrupted === null) {
+      detectCanvasGetImageDataCorrupted();
+    }
+    return {
+      canvasGetImageDataCorrupted: demDiagnostics.canvasGetImageDataCorrupted,
+      decodePathCounts: {
+        "png-native": demDiagnostics.decodePathCounts["png-native"],
+        videoframe: demDiagnostics.decodePathCounts.videoframe,
+        canvas2d: demDiagnostics.decodePathCounts.canvas2d
+      },
+      sanitizedPixels: demDiagnostics.sanitizedPixels,
+      anomalousTiles: demDiagnostics.anomalousTiles.map((entry) => ({ ...entry }))
+    };
+  }
+
+  async function createExactImageBitmap(source) {
+    try {
+      return await createImageBitmap(source, {
+        colorSpaceConversion: "none",
+        premultiplyAlpha: "none"
+      });
+    } catch {
+      return createImageBitmap(source);
+    }
+  }
+
+  async function decodePngTerrariumExact(arrayBuffer) {
+    if (typeof DecompressionStream !== "function" || !arrayBuffer) return null;
+    const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+    if (bytes.byteLength < 33) return null;
+
+    for (let i = 0; i < 8; i++) {
+      if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+    }
+
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let pos = 8;
+    let width = 0;
+    let height = 0;
+    let bpp = 0;
+    let hasIhdr = false;
+    const idatChunks = [];
+    let idatTotalLen = 0;
+
+    while (pos + 12 <= bytes.byteLength) {
+      const chunkLen = dv.getUint32(pos, false);
+      const chunkType = dv.getUint32(pos + 4, false);
+      const dataStart = pos + 8;
+      const dataEnd = dataStart + chunkLen;
+      if (dataEnd + 4 > bytes.byteLength) return null;
+
+      if (chunkType === 0x49484452) {
+        // IHDR
+        if (chunkLen !== 13) return null;
+        width = dv.getUint32(dataStart, false);
+        height = dv.getUint32(dataStart + 4, false);
+        const bitDepth = bytes[dataStart + 8];
+        const colorType = bytes[dataStart + 9];
+        const compression = bytes[dataStart + 10];
+        const filterMethod = bytes[dataStart + 11];
+        const interlace = bytes[dataStart + 12];
+        if (
+          width !== COLOR_TILE_SIZE ||
+          height !== COLOR_TILE_SIZE ||
+          bitDepth !== 8 ||
+          (colorType !== 2 && colorType !== 6) ||
+          compression !== 0 ||
+          filterMethod !== 0 ||
+          interlace !== 0
+        ) {
+          return null;
+        }
+        bpp = colorType === 2 ? 3 : 4;
+        hasIhdr = true;
+      } else if (chunkType === 0x49444154) {
+        // IDAT
+        if (chunkLen > 0) {
+          idatChunks.push(bytes.subarray(dataStart, dataEnd));
+          idatTotalLen += chunkLen;
+        }
+      } else if (chunkType === 0x49454e44) {
+        // IEND
+        break;
+      }
+
+      pos = dataEnd + 4;
+    }
+
+    if (!hasIhdr || idatTotalLen === 0) return null;
+
+    let idatBytes;
+    if (idatChunks.length === 1) {
+      idatBytes = idatChunks[0];
+    } else {
+      idatBytes = new Uint8Array(idatTotalLen);
+      let offset = 0;
+      for (let i = 0; i < idatChunks.length; i++) {
+        idatBytes.set(idatChunks[i], offset);
+        offset += idatChunks[i].byteLength;
+      }
+    }
+
+    let inflated;
+    try {
+      const stream = new Blob([idatBytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+      inflated = new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      return null;
+    }
+
+    const rowBytes = width * bpp;
+    const stride = rowBytes + 1;
+    if (inflated.byteLength !== height * stride) return null;
+
+    let prevRow = new Uint8Array(rowBytes);
+    let currRow = new Uint8Array(rowBytes);
+    const elev = new Float32Array(COLOR_PIXELS);
+
+    for (let y = 0; y < height; y++) {
+      const srcBase = y * stride;
+      const filterType = inflated[srcBase];
+      const srcOff = srcBase + 1;
+
+      if (filterType === 0) {
+        currRow.set(inflated.subarray(srcOff, srcOff + rowBytes));
+      } else if (filterType === 1) {
+        for (let i = 0; i < bpp; i++) {
+          currRow[i] = inflated[srcOff + i];
+        }
+        for (let i = bpp; i < rowBytes; i++) {
+          currRow[i] = (inflated[srcOff + i] + currRow[i - bpp]) & 0xff;
+        }
+      } else if (filterType === 2) {
+        for (let i = 0; i < rowBytes; i++) {
+          currRow[i] = (inflated[srcOff + i] + prevRow[i]) & 0xff;
+        }
+      } else if (filterType === 3) {
+        for (let i = 0; i < bpp; i++) {
+          currRow[i] = (inflated[srcOff + i] + (prevRow[i] >>> 1)) & 0xff;
+        }
+        for (let i = bpp; i < rowBytes; i++) {
+          currRow[i] = (inflated[srcOff + i] + ((currRow[i - bpp] + prevRow[i]) >>> 1)) & 0xff;
+        }
+      } else if (filterType === 4) {
+        for (let i = 0; i < bpp; i++) {
+          currRow[i] = (inflated[srcOff + i] + prevRow[i]) & 0xff;
+        }
+        for (let i = bpp; i < rowBytes; i++) {
+          const a = currRow[i - bpp];
+          const b = prevRow[i];
+          const c = prevRow[i - bpp];
+          const p = a + b - c;
+          const pa = p >= a ? p - a : a - p;
+          const pb = p >= b ? p - b : b - p;
+          const pc = p >= c ? p - c : c - p;
+          const pr = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+          currRow[i] = (inflated[srcOff + i] + pr) & 0xff;
+        }
+      } else {
+        return null;
+      }
+
+      const dstRow = y * width;
+      for (let x = 0, p = 0; x < width; x++, p += bpp) {
+        elev[dstRow + x] = (currRow[p] * 256.0 + currRow[p + 1] + currRow[p + 2] / 256.0) - 32768.0;
+      }
+
+      const swap = prevRow;
+      prevRow = currRow;
+      currRow = swap;
+    }
+
+    return elev;
+  }
+
+  async function decodeBitmapViaVideoFrame(bmp) {
+    if (
+      typeof VideoFrame === "undefined" ||
+      !bmp ||
+      bmp.width !== COLOR_TILE_SIZE ||
+      bmp.height !== COLOR_TILE_SIZE
+    ) {
+      return null;
+    }
+    let frame = null;
+    try {
+      frame = new VideoFrame(bmp, { timestamp: 0 });
+      const fmt = frame.format;
+      if (fmt !== "RGBA" && fmt !== "RGBX" && fmt !== "BGRA" && fmt !== "BGRX") {
+        return null;
+      }
+      const isBgr = fmt === "BGRA" || fmt === "BGRX";
+      const copyOpts = {
+        rect: { x: 0, y: 0, width: COLOR_TILE_SIZE, height: COLOR_TILE_SIZE },
+        layout: [{ offset: 0, stride: COLOR_TILE_SIZE * 4 }]
+      };
+      if (
+        typeof frame.allocationSize === "function" &&
+        frame.allocationSize(copyOpts) > COLOR_PIXELS * 4
+      ) {
+        return null;
+      }
+      const buf = new Uint8Array(COLOR_PIXELS * 4);
+      const layouts = await frame.copyTo(buf, copyOpts);
+      if (
+        Array.isArray(layouts) &&
+        layouts.length > 0 &&
+        (layouts[0].offset !== 0 || layouts[0].stride !== COLOR_TILE_SIZE * 4)
+      ) {
+        return null;
+      }
+      const elev = new Float32Array(COLOR_PIXELS);
+      if (isBgr) {
+        for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
+          elev[i] = (buf[p + 2] * 256.0 + buf[p + 1] + buf[p] / 256.0) - 32768.0;
+        }
+      } else {
+        for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
+          elev[i] = (buf[p] * 256.0 + buf[p + 1] + buf[p + 2] / 256.0) - 32768.0;
+        }
+      }
+      return elev;
+    } catch {
+      return null;
+    } finally {
+      if (frame) {
+        try { frame.close(); } catch {}
+      }
+    }
+  }
+
+  function decodeBitmapViaCanvas2D(bmp) {
+    const ctx = getDecodeContext();
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, COLOR_TILE_SIZE, COLOR_TILE_SIZE);
+    if (bmp.width === COLOR_TILE_SIZE && bmp.height === COLOR_TILE_SIZE) {
+      ctx.drawImage(bmp, 0, 0);
+    } else {
+      ctx.drawImage(bmp, 0, 0, COLOR_TILE_SIZE, COLOR_TILE_SIZE);
+    }
+    const pixels = ctx.getImageData(0, 0, COLOR_TILE_SIZE, COLOR_TILE_SIZE).data;
+    const elev = new Float32Array(COLOR_PIXELS);
+    for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
+      elev[i] = (pixels[p] * 256.0 + pixels[p + 1] + pixels[p + 2] / 256.0) - 32768.0;
+    }
+    return elev;
+  }
+
+  function isValidDemElevation(v) {
+    return Number.isFinite(v) && v >= DEM_VALID_MIN_M && v <= DEM_VALID_MAX_M;
+  }
+
+  function sanitizeElevationTile(elev, z, decodePath) {
+    const size = COLOR_TILE_SIZE;
+    const last = size - 1;
+    const runLocalSpikeCheck = decodePath === "canvas2d" || z >= 13;
+    let fixIndices = null;
+    let fixValues = null;
+    let invalidCount = 0;
+    let spikeCount = 0;
+    const nb = sanitizeNeighborsBuf;
+
+    for (let y = 0; y < size; y++) {
+      const row = y * size;
+      const ym = y > 0 ? y - 1 : 0;
+      const yp = y < last ? y + 1 : last;
+      const rowYm = ym * size;
+      const rowYp = yp * size;
+
+      for (let x = 0; x < size; x++) {
+        const idx = row + x;
+        const v = elev[idx];
+        const invalid = !isValidDemElevation(v);
+
+        if (!invalid) {
+          if (!runLocalSpikeCheck) continue;
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x < last ? x + 1 : last;
+          const avg4 = 0.25 * (elev[row + xm] + elev[row + xp] + elev[rowYm + x] + elev[rowYp + x]);
+          if (Number.isFinite(avg4) && Math.abs(v - avg4) <= DEM_SPIKE_PREFILTER_M) {
+            continue;
+          }
+        }
+
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < last ? x + 1 : last;
+        let cnt = 0;
+        const c0 = elev[rowYm + xm]; if (isValidDemElevation(c0)) nb[cnt++] = c0;
+        const c1 = elev[rowYm + x];  if (isValidDemElevation(c1)) nb[cnt++] = c1;
+        const c2 = elev[rowYm + xp]; if (isValidDemElevation(c2)) nb[cnt++] = c2;
+        const c3 = elev[row + xm];   if (isValidDemElevation(c3)) nb[cnt++] = c3;
+        const c4 = elev[row + xp];   if (isValidDemElevation(c4)) nb[cnt++] = c4;
+        const c5 = elev[rowYp + xm]; if (isValidDemElevation(c5)) nb[cnt++] = c5;
+        const c6 = elev[rowYp + x];  if (isValidDemElevation(c6)) nb[cnt++] = c6;
+        const c7 = elev[rowYp + xp]; if (isValidDemElevation(c7)) nb[cnt++] = c7;
+
+        let replacement = null;
+        if (cnt > 0) {
+          for (let i = 1; i < cnt; i++) {
+            const val = nb[i];
+            let j = i - 1;
+            while (j >= 0 && nb[j] > val) {
+              nb[j + 1] = nb[j];
+              j--;
+            }
+            nb[j + 1] = val;
+          }
+          const half = cnt >> 1;
+          const med = (cnt & 1) === 1 ? nb[half] : 0.5 * (nb[half - 1] + nb[half]);
+
+          if (invalid) {
+            replacement = med;
+            invalidCount++;
+          } else if (cnt >= 5) {
+            const spread = cnt >= 7 ? nb[cnt - 2] - nb[1] : nb[cnt - 1] - nb[0];
+            const diff = Math.abs(v - med);
+            const minThreshold = spread * DEM_SPIKE_SPREAD_MULT > 30.0 ? spread * DEM_SPIKE_SPREAD_MULT : 30.0;
+            if (diff > DEM_SPIKE_MIN_DIFF_M && diff > minThreshold) {
+              replacement = med;
+              spikeCount++;
+            }
+          }
+        } else if (invalid) {
+          replacement = -30.0;
+          invalidCount++;
+        }
+
+        if (replacement !== null) {
+          if (!fixIndices) {
+            fixIndices = [];
+            fixValues = [];
+          }
+          fixIndices.push(idx);
+          fixValues.push(replacement);
+        }
+      }
+    }
+
+    if (fixIndices) {
+      for (let i = 0; i < fixIndices.length; i++) {
+        elev[fixIndices[i]] = fixValues[i];
+      }
+      return {
+        fixedCount: fixIndices.length,
+        invalidCount,
+        spikeCount
+      };
+    }
+    return { fixedCount: 0, invalidCount: 0, spikeCount: 0 };
   }
 
   function getBadgeContext() {
@@ -493,39 +894,56 @@
 
     const promise = (async () => {
       try {
+        if (demDiagnostics.canvasGetImageDataCorrupted === null) {
+          detectCanvasGetImageDataCorrupted();
+        }
         const resp = await archive.getZxy(z, x, y);
         if (!resp || !resp.data || !resp.data.byteLength) {
           cacheDemTile(key, null);
           return null;
         }
-        const blob = new Blob([resp.data], { type: "image/png" });
-        const bmp = await createImageBitmap(blob);
-        const ctx = getDecodeContext();
-        ctx.imageSmoothingEnabled = false;
-        if (bmp.width === COLOR_TILE_SIZE && bmp.height === COLOR_TILE_SIZE) {
-          ctx.drawImage(bmp, 0, 0);
-        } else {
-          ctx.drawImage(bmp, 0, 0, COLOR_TILE_SIZE, COLOR_TILE_SIZE);
-        }
-        bmp.close();
 
-        const pixels = ctx.getImageData(0, 0, COLOR_TILE_SIZE, COLOR_TILE_SIZE).data;
-        const elev = new Float32Array(COLOR_PIXELS);
-        for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
-          elev[i] = (pixels[p] * 256.0 + pixels[p + 1] + pixels[p + 2] / 256.0) - 32768.0;
+        let decodePath = "png-native";
+        let elev = await decodePngTerrariumExact(resp.data);
+
+        if (!elev) {
+          const blob = new Blob([resp.data], { type: "image/png" });
+          const bmp = await createExactImageBitmap(blob);
+          try {
+            elev = await decodeBitmapViaVideoFrame(bmp);
+            if (elev) {
+              decodePath = "videoframe";
+            } else {
+              elev = decodeBitmapViaCanvas2D(bmp);
+              decodePath = "canvas2d";
+            }
+          } finally {
+            bmp.close();
+          }
         }
-        let minE = Infinity, maxE = -Infinity, nanE = 0, lowAlpha = 0, jumps = 0;
-        for (let i = 0, p = 0; i < COLOR_PIXELS; i++, p += 4) {
-          const v = elev[i];
-          if (!Number.isFinite(v)) { nanE++; continue; }
-          if (v < minE) minE = v;
-          if (v > maxE) maxE = v;
-          if (pixels[p + 3] < 255) lowAlpha++;
-          if (i > 0 && Math.abs(v - elev[i - 1]) > 80) jumps++;
+
+        demDiagnostics.decodePathCounts[decodePath]++;
+        const san = sanitizeElevationTile(elev, z, decodePath);
+        if (san.fixedCount > 0) {
+          demDiagnostics.sanitizedPixels += san.fixedCount;
+          if (!anomalousTileKeys.has(key) && demDiagnostics.anomalousTiles.length < DEM_ANOMALOUS_TILES_LIMIT) {
+            anomalousTileKeys.add(key);
+            demDiagnostics.anomalousTiles.push({
+              tile: key,
+              decodePath,
+              fixedCount: san.fixedCount,
+              invalidCount: san.invalidCount,
+              spikeCount: san.spikeCount
+            });
+          }
+          console.warn("[fondo-costa 3D] DEM tile sanitized", key, {
+            decodePath,
+            fixedCount: san.fixedCount,
+            invalidCount: san.invalidCount,
+            spikeCount: san.spikeCount
+          });
         }
-        if (nanE || lowAlpha || jumps > 25 || minE < -120 || maxE > 1500) {
-          console.warn("[3D-DEM-DIAG]", key, { minE, maxE, nanE, lowAlpha, jumps });
-        }
+
         cacheDemTile(key, elev);
         return elev;
       } catch (err) {
@@ -1041,11 +1459,7 @@
         encodeTerrariumRgba32(remapTerrainElevation(-30.0))
       );
     }
-    if (terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
-      terrainRenderCtx.putImageData(fallbackTerrainImageData, 0, 0);
-      return Promise.resolve(terrainRenderCanvas.transferToImageBitmap());
-    }
-    return createImageBitmap(
+    return createExactImageBitmap(
       new ImageData(new Uint8ClampedArray(fallbackTerrainImageData.data), DEM_TILE_SIZE, DEM_TILE_SIZE)
     );
   }
@@ -1062,11 +1476,7 @@
       out32[i] = encodeTerrariumRgba32(remapTerrainElevation(elev[i]));
     }
 
-    if (terrainRenderCtx && terrainRenderCanvas && typeof terrainRenderCanvas.transferToImageBitmap === "function") {
-      terrainRenderCtx.putImageData(reusableTerrainImageData, 0, 0);
-      return terrainRenderCanvas.transferToImageBitmap();
-    }
-    return createImageBitmap(
+    return createExactImageBitmap(
       new ImageData(new Uint8ClampedArray(reusableTerrainImageData.data), DEM_TILE_SIZE, DEM_TILE_SIZE)
     );
   }
@@ -2120,6 +2530,7 @@
     setTideDrawerOpen,
     sampleElevationCached,
     sampleElevationAsync,
+    getDemDiagnostics,
     refreshToponyms: () => {
       syncToponymsSource();
     }
