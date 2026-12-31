@@ -74,6 +74,14 @@
   const HARD_ROCK_PATTERN = /rock|roca|bolo|boulder|pedrero|hard/i;
   const SOFT_SUBSTRATE_PATTERN = /\b(sand|arena|mud|fango)\b/i;
   const NON_SOFT_PATTERN = /coarse|grava|cascajo|mixed|mixto/i;
+  const OFFLINE_PACK_CACHE_NAME = "fondo-costa-offline-pack-v1";
+  const OFFLINE_PACK_FILES = [
+    { id: "detalle", path: "./data/asturias-detalle-costa.pmtiles", label: "Detalle costero", bytes: 2858019 },
+    { id: "contours", path: "./data/asturias-contours.pmtiles", label: "Isobatas y curvas", bytes: 1266739 },
+    { id: "base", path: "./data/asturias.pmtiles", label: "Carta base Asturias", bytes: 24902528 },
+    { id: "dem", path: "./data/asturias-terrain-dem.pmtiles", label: "Relieve 3D / DEM", bytes: 37990140 }
+  ];
+  const PMTILES_MAGIC = [0x50, 0x4d, 0x54, 0x69, 0x6c, 0x65, 0x73];
   const textDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
 
   let geoData = null;
@@ -112,6 +120,13 @@
   let cleanUiOpSeq = 0;
   let wakeLockManual = false;
   let wakeLockSentinel = null;
+  let offlinePackDownloading = false;
+  let offlinePackAbort = null;
+  let offlinePackState = {
+    cachedIds: new Set(),
+    cachedBytesById: new Map(),
+    estimate: null
+  };
   let simulatedTideMs = null;
   let lastTideCacheKey = null;
   let lastDepthSample = null;
@@ -128,6 +143,19 @@
   const cleanUiBtn = document.getElementById("clean-ui-btn");
   const tide3dPanelEl = document.getElementById("tide-3d-panel");
   const mapLegendEl = document.getElementById("map-legend");
+  const offlinePackBtn = document.getElementById("offline-pack-btn");
+  const offlinePackDotEl = document.getElementById("offline-pack-dot");
+  const offlinePackPanelEl = document.getElementById("offline-pack-panel");
+  const offlinePackBadgeEl = document.getElementById("offline-pack-badge");
+  const offlinePackStorageEl = document.getElementById("offline-pack-storage");
+  const offlinePackListEl = document.getElementById("offline-pack-list");
+  const offlinePackProgressWrapEl = document.getElementById("offline-pack-progress-wrap");
+  const offlinePackProgressBarEl = document.getElementById("offline-pack-progressbar");
+  const offlinePackProgressFillEl = document.getElementById("offline-pack-progress-fill");
+  const offlinePackProgressTextEl = document.getElementById("offline-pack-progress-text");
+  const offlinePackMessageEl = document.getElementById("offline-pack-message");
+  const offlinePackDownloadBtn = document.getElementById("offline-pack-download-btn");
+  const offlinePackDeleteBtn = document.getElementById("offline-pack-delete-btn");
   const physicalLayerToggleBtn = document.getElementById("physical-layer-toggle");
   const physicalLayerNoteEl = document.getElementById("physical-layer-note");
   const physicalLegendGridEl = document.getElementById("physical-legend-grid");
@@ -1674,6 +1702,7 @@
         appShellEl.classList.add("is-clean-ui");
       }
       setLegendOpen(false);
+      setOfflinePackOpen(false);
       if (window.FondoCosta3D && typeof window.FondoCosta3D.setTideDrawerOpen === "function") {
         window.FondoCosta3D.setTideDrawerOpen(false);
       }
@@ -1753,8 +1782,465 @@
 
   function setLegendOpen(open) {
     if (!mapLegendEl || !legendToggleBtn) return;
+    if (open) {
+      setOfflinePackOpen(false);
+    }
     mapLegendEl.hidden = !open;
     legendToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function formatBytesHuman(bytes) {
+    const val = Number(bytes);
+    if (!Number.isFinite(val) || val < 0) return "—";
+    const mb = val / (1024 * 1024);
+    if (mb >= 1024) {
+      return `${(mb / 1024).toFixed(1).replace(".", ",")} GB`;
+    }
+    return `${mb.toFixed(1).replace(".", ",")} MB`;
+  }
+
+  function getOfflineAssetUrl(relPath) {
+    const u = new URL(relPath, window.location.href);
+    u.search = "";
+    u.hash = "";
+    return u.href;
+  }
+
+  function isQuotaExceededError(err) {
+    if (!err) return false;
+    const name = err.name || "";
+    const msg = err.message || String(err);
+    return (
+      name === "QuotaExceededError" ||
+      name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+      err.code === 22 ||
+      err.code === 1014 ||
+      /quota|storage|espacio/i.test(msg)
+    );
+  }
+
+  function setOfflinePackMessage(text, tone = "") {
+    if (!offlinePackMessageEl) return;
+    offlinePackMessageEl.textContent = text || "";
+    offlinePackMessageEl.hidden = !text;
+    offlinePackMessageEl.classList.toggle("is-warn", tone === "warn");
+    offlinePackMessageEl.classList.toggle("is-error", tone === "error");
+  }
+
+  function setOfflinePackProgress(visible, percent = 0, text = "") {
+    if (!offlinePackProgressWrapEl) return;
+    offlinePackProgressWrapEl.hidden = !visible;
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    if (offlinePackProgressFillEl) {
+      offlinePackProgressFillEl.style.width = `${clamped}%`;
+    }
+    if (offlinePackProgressBarEl) {
+      offlinePackProgressBarEl.setAttribute("aria-valuenow", String(clamped));
+    }
+    if (offlinePackProgressTextEl) {
+      offlinePackProgressTextEl.textContent = text;
+    }
+  }
+
+  function renderOfflinePackUI(activeFileId = "", errorFileId = "") {
+    const totalCount = OFFLINE_PACK_FILES.length;
+    const cachedCount = offlinePackState.cachedIds.size;
+    const allCached = cachedCount === totalCount;
+    const hasAnyCached = cachedCount > 0;
+    const totalPackBytes = OFFLINE_PACK_FILES.reduce((acc, f) => acc + f.bytes, 0);
+    const missingBytes = OFFLINE_PACK_FILES.reduce(
+      (acc, f) => acc + (offlinePackState.cachedIds.has(f.id) ? 0 : f.bytes),
+      0
+    );
+
+    if (offlinePackDotEl) {
+      offlinePackDotEl.hidden = !offlinePackDownloading && !hasAnyCached;
+      offlinePackDotEl.classList.toggle("is-busy", offlinePackDownloading);
+      offlinePackDotEl.classList.toggle("is-ready", !offlinePackDownloading && allCached);
+      offlinePackDotEl.classList.toggle("is-partial", !offlinePackDownloading && hasAnyCached && !allCached);
+    }
+
+    if (offlinePackBadgeEl) {
+      offlinePackBadgeEl.classList.toggle("is-ready", !offlinePackDownloading && allCached);
+      offlinePackBadgeEl.classList.toggle("is-partial", !offlinePackDownloading && hasAnyCached && !allCached);
+      if (offlinePackDownloading) {
+        offlinePackBadgeEl.textContent = "Descargando…";
+      } else if (allCached) {
+        offlinePackBadgeEl.textContent = "100 % offline";
+      } else if (hasAnyCached) {
+        offlinePackBadgeEl.textContent = `Parcial (${cachedCount}/${totalCount})`;
+      } else {
+        offlinePackBadgeEl.textContent = "Sin descargar";
+      }
+    }
+
+    if (offlinePackStorageEl) {
+      const est = offlinePackState.estimate;
+      const needed = allCached ? totalPackBytes : missingBytes;
+      const needLabel = allCached
+        ? `Guardado: ${formatBytesHuman(totalPackBytes)}`
+        : `Necesario: ${formatBytesHuman(needed)}`;
+      if (est && Number.isFinite(est.quota) && est.quota > 0) {
+        const usage = Number.isFinite(est.usage) ? est.usage : 0;
+        const avail = Math.max(0, est.quota - usage);
+        const tight = !allCached && avail < needed * 1.1;
+        offlinePackStorageEl.textContent = `${needLabel} · Disponible: ~${formatBytesHuman(avail)}${tight ? " (justo)" : ""}`;
+      } else {
+        offlinePackStorageEl.textContent = `${needLabel} · Espacio estimado no disponible`;
+      }
+    }
+
+    if (offlinePackListEl) {
+      offlinePackListEl.textContent = "";
+      for (const file of OFFLINE_PACK_FILES) {
+        const li = document.createElement("li");
+        li.className = "offline-pack-item";
+        const isDone = offlinePackState.cachedIds.has(file.id);
+        const isActive = offlinePackDownloading && activeFileId === file.id;
+        const isErr = !offlinePackDownloading && errorFileId === file.id;
+        if (isDone) li.classList.add("is-done");
+        else if (isActive) li.classList.add("is-active");
+        else if (isErr) li.classList.add("is-error");
+
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = `${file.label} (${formatBytesHuman(file.bytes)})`;
+
+        const stateSpan = document.createElement("span");
+        stateSpan.className = "offline-pack-item-state";
+        if (isActive) stateSpan.textContent = "Descargando…";
+        else if (isDone) stateSpan.textContent = "Listo";
+        else if (isErr) stateSpan.textContent = "Error";
+        else stateSpan.textContent = "Pendiente";
+
+        li.appendChild(nameSpan);
+        li.appendChild(stateSpan);
+        offlinePackListEl.appendChild(li);
+      }
+    }
+
+    if (offlinePackDownloadBtn) {
+      if (typeof caches === "undefined") {
+        offlinePackDownloadBtn.disabled = true;
+        offlinePackDownloadBtn.textContent = "No disponible";
+      } else if (offlinePackDownloading) {
+        offlinePackDownloadBtn.disabled = false;
+        offlinePackDownloadBtn.textContent = "Cancelar descarga";
+      } else if (allCached) {
+        offlinePackDownloadBtn.disabled = false;
+        offlinePackDownloadBtn.textContent = "Actualizar cartas";
+      } else if (hasAnyCached) {
+        offlinePackDownloadBtn.disabled = false;
+        offlinePackDownloadBtn.textContent = "Descargar faltantes";
+      } else {
+        offlinePackDownloadBtn.disabled = false;
+        offlinePackDownloadBtn.textContent = "Descargar cartas offline";
+      }
+    }
+
+    if (offlinePackDeleteBtn) {
+      offlinePackDeleteBtn.hidden = offlinePackDownloading || !hasAnyCached;
+    }
+  }
+
+  async function inspectOfflinePack(errorFileId = "") {
+    if (typeof caches === "undefined") {
+      offlinePackState.cachedIds = new Set();
+      offlinePackState.cachedBytesById = new Map();
+      offlinePackState.estimate = null;
+      setOfflinePackMessage("Cache Storage no disponible en este contexto (requiere HTTPS).", "warn");
+      renderOfflinePackUI("", errorFileId);
+      return;
+    }
+
+    try {
+      const cache = await caches.open(OFFLINE_PACK_CACHE_NAME);
+      const nextIds = new Set();
+      const nextBytes = new Map();
+      await Promise.all(
+        OFFLINE_PACK_FILES.map(async (file) => {
+          const match = await cache.match(getOfflineAssetUrl(file.path));
+          if (match) {
+            nextIds.add(file.id);
+            const len = Number(match.headers.get("Content-Length"));
+            nextBytes.set(file.id, Number.isFinite(len) && len > 0 ? len : file.bytes);
+          }
+        })
+      );
+      offlinePackState.cachedIds = nextIds;
+      offlinePackState.cachedBytesById = nextBytes;
+    } catch {
+      offlinePackState.cachedIds = new Set();
+      offlinePackState.cachedBytesById = new Map();
+    }
+
+    if (navigator.storage && typeof navigator.storage.estimate === "function") {
+      try {
+        offlinePackState.estimate = await navigator.storage.estimate();
+      } catch {
+        offlinePackState.estimate = null;
+      }
+    } else {
+      offlinePackState.estimate = null;
+    }
+
+    renderOfflinePackUI("", errorFileId);
+  }
+
+  function hasPmtilesMagic(bytes) {
+    if (!bytes || bytes.byteLength < PMTILES_MAGIC.length) return false;
+    for (let i = 0; i < PMTILES_MAGIC.length; i++) {
+      if (bytes[i] !== PMTILES_MAGIC[i]) return false;
+    }
+    return true;
+  }
+
+  async function downloadSinglePmtiles(file, cache, onBytes, signal) {
+    const assetUrl = getOfflineAssetUrl(file.path);
+    const resp = await fetch(assetUrl, { cache: "no-store", signal });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} al descargar ${file.label}`);
+    }
+
+    const contentLengthHeader = Number(resp.headers.get("Content-Length"));
+    const expectedTotal =
+      Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+        ? contentLengthHeader
+        : 0;
+    const chunks = [];
+    let loaded = 0;
+    let magicChecked = false;
+    const magicBuf = new Uint8Array(PMTILES_MAGIC.length);
+    let magicFilled = 0;
+
+    if (resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      let lastReportMs = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.byteLength) continue;
+          if (!magicChecked) {
+            const need = PMTILES_MAGIC.length - magicFilled;
+            const take = Math.min(need, value.byteLength);
+            magicBuf.set(value.subarray(0, take), magicFilled);
+            magicFilled += take;
+            if (magicFilled >= PMTILES_MAGIC.length) {
+              if (!hasPmtilesMagic(magicBuf)) {
+                throw new Error(`Archivo inválido al descargar ${file.label}`);
+              }
+              magicChecked = true;
+            }
+          }
+          chunks.push(value);
+          loaded += value.byteLength;
+          const now = Date.now();
+          if (now - lastReportMs >= 80) {
+            lastReportMs = now;
+            onBytes(loaded);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      onBytes(loaded);
+    } else {
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (!hasPmtilesMagic(buf)) {
+        throw new Error(`Archivo inválido al descargar ${file.label}`);
+      }
+      magicChecked = true;
+      chunks.push(buf);
+      loaded = buf.byteLength;
+      onBytes(loaded);
+    }
+
+    if (!magicChecked || loaded <= 0 || (expectedTotal > 0 && loaded !== expectedTotal)) {
+      throw new Error(`Descarga incompleta en ${file.label}`);
+    }
+
+    const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
+    const blob = new Blob(chunks, { type: contentType });
+    const headers = new Headers();
+    headers.set("Content-Type", contentType);
+    headers.set("Content-Length", String(blob.size));
+    const etag = resp.headers.get("ETag");
+    if (etag) headers.set("ETag", etag);
+    const cacheControl = resp.headers.get("Cache-Control");
+    if (cacheControl) headers.set("Cache-Control", cacheControl);
+    const expires = resp.headers.get("Expires");
+    if (expires) headers.set("Expires", expires);
+
+    await cache.put(
+      assetUrl,
+      new Response(blob, { status: 200, statusText: "OK", headers })
+    );
+    return blob.size;
+  }
+
+  async function startOfflinePackDownload() {
+    if (offlinePackDownloading) {
+      if (offlinePackAbort) offlinePackAbort.abort();
+      return;
+    }
+    if (typeof caches === "undefined") {
+      setOfflinePackMessage("Cache Storage no disponible en este contexto (requiere HTTPS).", "warn");
+      return;
+    }
+    if (navigator.onLine === false) {
+      setOfflinePackMessage("Sin conexión. Conéctate a internet para descargar las cartas offline.", "warn");
+      return;
+    }
+
+    await inspectOfflinePack();
+    const forceAll = offlinePackState.cachedIds.size === OFFLINE_PACK_FILES.length;
+    const targets = forceAll
+      ? OFFLINE_PACK_FILES
+      : OFFLINE_PACK_FILES.filter((f) => !offlinePackState.cachedIds.has(f.id));
+    if (!targets.length) return;
+
+    if (navigator.storage && typeof navigator.storage.persist === "function") {
+      navigator.storage.persist().catch(() => {});
+    }
+
+    const totalBytes = OFFLINE_PACK_FILES.reduce((acc, f) => acc + f.bytes, 0);
+    let completedBytes = forceAll
+      ? 0
+      : OFFLINE_PACK_FILES.reduce(
+          (acc, f) => acc + (offlinePackState.cachedIds.has(f.id) ? f.bytes : 0),
+          0
+        );
+
+    const est = offlinePackState.estimate;
+    const neededBytes = targets.reduce((acc, f) => acc + f.bytes, 0);
+    if (est && Number.isFinite(est.quota) && est.quota > 0) {
+      const avail = Math.max(0, est.quota - (Number.isFinite(est.usage) ? est.usage : 0));
+      if (avail < neededBytes * 1.1) {
+        setOfflinePackMessage(
+          `Espacio estimado ajustado (~${formatBytesHuman(avail)} disponibles para ${formatBytesHuman(neededBytes)}). Se intentará guardar por orden de prioridad.`,
+          "warn"
+        );
+      } else {
+        setOfflinePackMessage("");
+      }
+    } else {
+      setOfflinePackMessage("");
+    }
+
+    offlinePackDownloading = true;
+    offlinePackAbort = new AbortController();
+    let currentFileId = "";
+    let failedFileId = "";
+    let completedAll = false;
+
+    try {
+      const cache = await caches.open(OFFLINE_PACK_CACHE_NAME);
+      for (const file of targets) {
+        currentFileId = file.id;
+        renderOfflinePackUI(file.id);
+        setOfflinePackProgress(
+          true,
+          (completedBytes / totalBytes) * 100,
+          `Descargando ${file.label}… ${formatBytesHuman(completedBytes)} / ${formatBytesHuman(totalBytes)}`
+        );
+
+        const written = await downloadSinglePmtiles(
+          file,
+          cache,
+          (fileLoaded) => {
+            const current = Math.min(totalBytes, completedBytes + Math.min(fileLoaded, file.bytes));
+            const pct = (current / totalBytes) * 100;
+            setOfflinePackProgress(
+              true,
+              pct,
+              `Descargando ${file.label}… ${formatBytesHuman(current)} / ${formatBytesHuman(totalBytes)} (${Math.round(pct)} %)`
+            );
+          },
+          offlinePackAbort.signal
+        );
+
+        offlinePackState.cachedIds.add(file.id);
+        offlinePackState.cachedBytesById.set(file.id, written);
+        completedBytes = Math.min(totalBytes, completedBytes + file.bytes);
+        setOfflinePackProgress(
+          true,
+          (completedBytes / totalBytes) * 100,
+          `${file.label} guardado · ${formatBytesHuman(completedBytes)} / ${formatBytesHuman(totalBytes)}`
+        );
+      }
+      completedAll = offlinePackState.cachedIds.size === OFFLINE_PACK_FILES.length;
+    } catch (err) {
+      if (isAbortLikeError(err)) {
+        setOfflinePackMessage(
+          "Descarga cancelada. Los archivos ya completados se conservan.",
+          "warn"
+        );
+      } else if (isQuotaExceededError(err)) {
+        failedFileId = currentFileId;
+        const has2D =
+          offlinePackState.cachedIds.has("base") &&
+          offlinePackState.cachedIds.has("detalle");
+        if (has2D) {
+          setOfflinePackMessage(
+            "Cuota de almacenamiento llena al guardar el relieve 3D. Se conservan las cartas 2D, detalle y curvas offline; el 3D seguirá usando caché por zonas visitadas.",
+            "error"
+          );
+        } else {
+          setOfflinePackMessage(
+            "Espacio insuficiente en el navegador para guardar todo el paquete (64 MB). Se conservan los archivos guardados y el caché automático por zonas visitadas.",
+            "error"
+          );
+        }
+      } else {
+        failedFileId = currentFileId;
+        const detail = err && err.message ? err.message : "error de red";
+        setOfflinePackMessage(`No se pudo completar la descarga (${detail}). Reintenta con conexión.`, "error");
+      }
+    } finally {
+      offlinePackDownloading = false;
+      offlinePackAbort = null;
+      setOfflinePackProgress(false, 0, "");
+      await inspectOfflinePack(failedFileId);
+      if (completedAll) {
+        setOfflinePackMessage("Asturias completa lista 100 % offline (2D + 3D).");
+        if (!mapInitFailed && !mapErrorMsg) {
+          setStatus("Cartas 100 % offline listas");
+        }
+      }
+    }
+  }
+
+  async function clearOfflinePack() {
+    if (offlinePackDownloading || typeof caches === "undefined") return;
+    try {
+      await caches.delete(OFFLINE_PACK_CACHE_NAME);
+      setOfflinePackMessage("Descarga offline eliminada. Sigue activo el caché por zonas visitadas.");
+    } catch {
+      setOfflinePackMessage("No se pudo borrar el paquete offline.", "error");
+    }
+    await inspectOfflinePack();
+  }
+
+  function setOfflinePackOpen(open) {
+    if (!offlinePackPanelEl || !offlinePackBtn) return;
+    if (open) {
+      setLegendOpen(false);
+      if (!offlinePackDownloading) {
+        inspectOfflinePack();
+      }
+    }
+    offlinePackPanelEl.hidden = !open;
+    offlinePackBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function initOfflinePackUI() {
+    if (!offlinePackBtn || !offlinePackPanelEl) return;
+    if (isNativeCapacitor()) {
+      offlinePackBtn.hidden = true;
+      offlinePackPanelEl.hidden = true;
+      return;
+    }
+    inspectOfflinePack();
   }
 
   function closeSearchResults() {
@@ -1786,6 +2272,7 @@
     if (!licensesModalEl) return;
     if (open) {
       setLegendOpen(false);
+      setOfflinePackOpen(false);
       closePopovers();
       licensesModalEl.hidden = false;
       if (licensesCloseBtn) licensesCloseBtn.focus();
@@ -3272,6 +3759,26 @@
     });
   }
 
+  if (offlinePackBtn) {
+    offlinePackBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = offlinePackPanelEl ? offlinePackPanelEl.hidden : false;
+      setOfflinePackOpen(open);
+    });
+  }
+
+  if (offlinePackDownloadBtn) {
+    offlinePackDownloadBtn.addEventListener("click", () => {
+      startOfflinePackDownload();
+    });
+  }
+
+  if (offlinePackDeleteBtn) {
+    offlinePackDeleteBtn.addEventListener("click", () => {
+      clearOfflinePack();
+    });
+  }
+
   if (physicalLayerToggleBtn) {
     physicalLayerToggleBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -3488,6 +3995,14 @@
       setLegendOpen(false);
     }
     if (
+      offlinePackPanelEl &&
+      !offlinePackPanelEl.hidden &&
+      !offlinePackPanelEl.contains(target) &&
+      !offlinePackBtn.contains(target)
+    ) {
+      setOfflinePackOpen(false);
+    }
+    if (
       favPopoverEl &&
       !favPopoverEl.hidden &&
       !favPopoverEl.contains(target) &&
@@ -3536,6 +4051,7 @@
       }
       if (cleanUiActive) return;
       setLegendOpen(false);
+      setOfflinePackOpen(false);
       closePopovers();
       if (window.FondoCosta3D && typeof window.FondoCosta3D.setTideDrawerOpen === "function") {
         window.FondoCosta3D.setTideDrawerOpen(false);
@@ -3545,6 +4061,7 @@
 
   async function init() {
     registerSW();
+    initOfflinePackUI();
     applyNightMode(loadNightMode(), false);
     applyPhysicalLayer(loadPhysicalLayer(), false);
     syncWakeLockBtn();

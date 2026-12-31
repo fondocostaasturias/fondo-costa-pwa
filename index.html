@@ -66,6 +66,21 @@
 
           <button
             type="button"
+            id="offline-pack-btn"
+            class="map-pill-btn map-pill-icon"
+            aria-expanded="false"
+            aria-controls="offline-pack-panel"
+            aria-label="Descargar cartas offline"
+            title="Cartas offline (Asturias completa)"
+          >
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2.2v7.6M5.2 7.2L8 10l2.8-2.8M2.6 11.4v1.4a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="offline-pack-dot" class="offline-btn-dot" aria-hidden="true" hidden></span>
+          </button>
+
+          <button
+            type="button"
             id="clean-ui-btn"
             class="map-pill-btn map-pill-icon"
             aria-pressed="false"
@@ -111,6 +126,30 @@
               <span><i class="dot dot-phys-wetland"></i>Marisma/ríos</span>
               <span><i class="dot dot-phys-pier"></i>Muelle/senda</span>
             </div>
+          </div>
+        </div>
+
+        <div id="offline-pack-panel" class="offline-pack-panel" role="region" aria-label="Descarga de cartas offline de Asturias" hidden>
+          <div class="offline-pack-head">
+            <strong>Cartas offline · Asturias</strong>
+            <span id="offline-pack-badge" class="offline-pack-badge">Sin descargar</span>
+          </div>
+          <p id="offline-pack-storage" class="offline-pack-storage">Calculando espacio disponible…</p>
+          <ul id="offline-pack-list" class="offline-pack-list" aria-label="Archivos de cartografía"></ul>
+          <div id="offline-pack-progress-wrap" class="offline-progress-wrap" hidden>
+            <div class="offline-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="offline-pack-progressbar">
+              <div id="offline-pack-progress-fill" class="offline-progress-fill"></div>
+            </div>
+            <p id="offline-pack-progress-text" class="offline-progress-text"></p>
+          </div>
+          <p id="offline-pack-message" class="offline-pack-message" role="status" hidden></p>
+          <div class="offline-pack-actions">
+            <button type="button" id="offline-pack-download-btn" class="offline-action-primary">
+              Descargar cartas offline
+            </button>
+            <button type="button" id="offline-pack-delete-btn" class="offline-action-secondary" hidden>
+              Borrar
+            </button>
           </div>
         </div>
       </div>
