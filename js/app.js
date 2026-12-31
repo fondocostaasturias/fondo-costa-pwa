@@ -1996,86 +1996,239 @@
 
   async function downloadSinglePmtiles(file, cache, onBytes, signal) {
     const assetUrl = getOfflineAssetUrl(file.path);
-    const resp = await fetch(assetUrl, { cache: "no-store", signal });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} al descargar ${file.label}`);
-    }
+    const MAX_ATTEMPTS = 2;
+    let prevAttemptDiag = "";
 
-    const contentLengthHeader = Number(resp.headers.get("Content-Length"));
-    const expectedTotal =
-      Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
-        ? contentLengthHeader
-        : 0;
-    const chunks = [];
-    let loaded = 0;
-    let magicChecked = false;
-    const magicBuf = new Uint8Array(PMTILES_MAGIC.length);
-    let magicFilled = 0;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const useArrayBuffer = attempt > 1;
+      let respStatus = "fetch-error";
+      let rawContentLength = null;
+      let expectedTotal = 0;
+      let contentEncoding = "";
+      let etag = "";
+      let loaded = 0;
+      let magicChecked = false;
+      let readerOutcome = "init";
+      let readerError = null;
+      const chunks = [];
 
-    if (resp.body && typeof resp.body.getReader === "function") {
-      const reader = resp.body.getReader();
-      let lastReportMs = 0;
+      const formatDiag = (extra = "") => {
+        const clLabel =
+          rawContentLength === null || rawContentLength === "" ? "none" : rawContentLength;
+        const parts = [
+          `status=${respStatus}`,
+          `loaded=${loaded}`,
+          `expectedTotal=${expectedTotal}`,
+          `Content-Length=${clLabel}`,
+          `file.bytes=${file.bytes}`,
+          `Content-Encoding=${contentEncoding || "none"}`,
+          `ETag=${etag || "none"}`,
+          `reader=${readerOutcome}`,
+          `attempt=${attempt}/${MAX_ATTEMPTS}`
+        ];
+        if (extra) parts.push(extra);
+        if (prevAttemptDiag) parts.push(`prev=[${prevAttemptDiag}]`);
+        return parts.join(", ");
+      };
+
+      let resp;
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || !value.byteLength) continue;
-          if (!magicChecked) {
-            const need = PMTILES_MAGIC.length - magicFilled;
-            const take = Math.min(need, value.byteLength);
-            magicBuf.set(value.subarray(0, take), magicFilled);
-            magicFilled += take;
-            if (magicFilled >= PMTILES_MAGIC.length) {
-              if (!hasPmtilesMagic(magicBuf)) {
-                throw new Error(`Archivo inválido al descargar ${file.label}`);
+        resp = await fetch(assetUrl, { cache: "no-store", signal });
+      } catch (fetchErr) {
+        if (signal && signal.aborted) throw fetchErr;
+        const errName = (fetchErr && fetchErr.name) || "Error";
+        const errMsg = (fetchErr && fetchErr.message) || String(fetchErr);
+        readerOutcome = `fetch-exception(${errName}: ${errMsg})`;
+        const diag = formatDiag();
+        if (attempt < MAX_ATTEMPTS) {
+          console.warn(`[offline-pack] Reintentando ${file.label} tras fallo de red:`, diag);
+          prevAttemptDiag = diag;
+          onBytes(0);
+          continue;
+        }
+        console.error(`[offline-pack] Error de red en ${file.label}:`, fetchErr, diag);
+        const wrapped = new Error(`Error de red al descargar ${file.label} [${diag}]`);
+        wrapped.offlineDiag = diag;
+        wrapped.cause = fetchErr;
+        throw wrapped;
+      }
+
+      respStatus = resp.status;
+      rawContentLength = resp.headers.get("Content-Length");
+      const contentLengthHeader =
+        rawContentLength !== null && rawContentLength.trim() !== ""
+          ? Number(rawContentLength)
+          : NaN;
+      expectedTotal =
+        Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
+          ? contentLengthHeader
+          : 0;
+      contentEncoding = (resp.headers.get("Content-Encoding") || "").trim();
+      etag = (resp.headers.get("ETag") || "").trim();
+
+      if (!resp.ok) {
+        readerOutcome = "http-error";
+        const diag = formatDiag();
+        console.error(`[offline-pack] HTTP ${resp.status} en ${file.label}:`, diag);
+        const httpErr = new Error(`HTTP ${resp.status} al descargar ${file.label} [${diag}]`);
+        httpErr.offlineDiag = diag;
+        throw httpErr;
+      }
+
+      const magicBuf = new Uint8Array(PMTILES_MAGIC.length);
+      let magicFilled = 0;
+
+      if (!useArrayBuffer && resp.body && typeof resp.body.getReader === "function") {
+        const reader = resp.body.getReader();
+        let lastReportMs = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              readerOutcome = "done";
+              break;
+            }
+            if (!value || !value.byteLength) continue;
+            loaded += value.byteLength;
+            if (!magicChecked) {
+              const need = PMTILES_MAGIC.length - magicFilled;
+              const take = Math.min(need, value.byteLength);
+              magicBuf.set(value.subarray(0, take), magicFilled);
+              magicFilled += take;
+              if (magicFilled >= PMTILES_MAGIC.length) {
+                if (!hasPmtilesMagic(magicBuf)) {
+                  readerOutcome = "magic-invalid";
+                  const diag = formatDiag();
+                  console.error(`[offline-pack] Cabecera PMTiles inválida en ${file.label}:`, diag);
+                  reader.cancel().catch(() => {});
+                  const magicErr = new Error(`Archivo inválido al descargar ${file.label} [${diag}]`);
+                  magicErr.isMagicError = true;
+                  magicErr.offlineDiag = diag;
+                  throw magicErr;
+                }
+                magicChecked = true;
               }
-              magicChecked = true;
+            }
+            chunks.push(value);
+            const now = Date.now();
+            if (now - lastReportMs >= 80) {
+              lastReportMs = now;
+              onBytes(loaded);
             }
           }
-          chunks.push(value);
-          loaded += value.byteLength;
-          const now = Date.now();
-          if (now - lastReportMs >= 80) {
-            lastReportMs = now;
-            onBytes(loaded);
+        } catch (readErr) {
+          if ((signal && signal.aborted) || (readErr && readErr.isMagicError)) {
+            throw readErr;
+          }
+          readerError = readErr;
+          const errName = (readErr && readErr.name) || "Error";
+          const errMsg = (readErr && readErr.message) || String(readErr);
+          readerOutcome = `exception(${errName}: ${errMsg})`;
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignorar si el stream ya liberó el lock
           }
         }
-      } finally {
-        reader.releaseLock();
+        if (!readerError) {
+          onBytes(loaded);
+        }
+      } else {
+        try {
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          readerOutcome = "arrayBuffer:done";
+          loaded = buf.byteLength;
+          if (loaded >= PMTILES_MAGIC.length) {
+            if (!hasPmtilesMagic(buf)) {
+              readerOutcome = "magic-invalid";
+              const diag = formatDiag();
+              console.error(`[offline-pack] Cabecera PMTiles inválida en ${file.label}:`, diag);
+              const magicErr = new Error(`Archivo inválido al descargar ${file.label} [${diag}]`);
+              magicErr.isMagicError = true;
+              magicErr.offlineDiag = diag;
+              throw magicErr;
+            }
+            magicChecked = true;
+          }
+          if (loaded > 0) {
+            chunks.push(buf);
+          }
+          onBytes(loaded);
+        } catch (readErr) {
+          if ((signal && signal.aborted) || (readErr && readErr.isMagicError)) {
+            throw readErr;
+          }
+          readerError = readErr;
+          const errName = (readErr && readErr.name) || "Error";
+          const errMsg = (readErr && readErr.message) || String(readErr);
+          readerOutcome = `arrayBuffer:exception(${errName}: ${errMsg})`;
+        }
       }
-      onBytes(loaded);
-    } else {
-      const buf = new Uint8Array(await resp.arrayBuffer());
-      if (!hasPmtilesMagic(buf)) {
-        throw new Error(`Archivo inválido al descargar ${file.label}`);
+
+      const hasContentEncoding = Boolean(
+        contentEncoding && contentEncoding.toLowerCase() !== "identity"
+      );
+      const readerClosedCleanly = !readerError;
+      const sizeTruncated =
+        expectedTotal > 0 && !hasContentEncoding && loaded < expectedTotal;
+      const isIncomplete = !readerClosedCleanly || !magicChecked || loaded <= 0 || sizeTruncated;
+
+      if (isIncomplete) {
+        const diag = formatDiag();
+        if (attempt < MAX_ATTEMPTS && !(signal && signal.aborted)) {
+          console.warn(`[offline-pack] Reintentando ${file.label} con arrayBuffer():`, diag);
+          prevAttemptDiag = diag;
+          onBytes(0);
+          continue;
+        }
+        console.error(`[offline-pack] Descarga incompleta en ${file.label}:`, diag);
+        const incompleteErr = new Error(`Descarga incompleta en ${file.label} [${diag}]`);
+        incompleteErr.offlineDiag = diag;
+        if (readerError) incompleteErr.cause = readerError;
+        throw incompleteErr;
       }
-      magicChecked = true;
-      chunks.push(buf);
-      loaded = buf.byteLength;
-      onBytes(loaded);
+
+      if (!hasContentEncoding && expectedTotal > 0 && loaded > expectedTotal) {
+        console.warn(
+          `[offline-pack] Stream limpio con loaded > expectedTotal en ${file.label}:`,
+          formatDiag()
+        );
+      }
+
+      const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
+      const blob = new Blob(chunks, { type: contentType });
+      const headers = new Headers();
+      headers.set("Content-Type", contentType);
+      headers.set("Content-Length", String(blob.size));
+      if (etag) headers.set("ETag", etag);
+      const cacheControl = resp.headers.get("Cache-Control");
+      if (cacheControl) headers.set("Cache-Control", cacheControl);
+      const expires = resp.headers.get("Expires");
+      if (expires) headers.set("Expires", expires);
+
+      try {
+        await cache.put(
+          assetUrl,
+          new Response(blob, { status: 200, statusText: "OK", headers })
+        );
+      } catch (putErr) {
+        const putName = (putErr && putErr.name) || "Error";
+        const putMsg = (putErr && putErr.message) || String(putErr);
+        const diag = formatDiag(`cache.put=${putName}: ${putMsg}`);
+        console.error(`[offline-pack] cache.put falló en ${file.label}:`, putErr, diag);
+        const wrapped = new Error(`Error al guardar en caché ${file.label} [${diag}]`);
+        if (isQuotaExceededError(putErr)) {
+          if (putErr && putErr.name) wrapped.name = putErr.name;
+          if (putErr && typeof putErr.code !== "undefined") wrapped.code = putErr.code;
+        }
+        wrapped.offlineDiag = diag;
+        wrapped.cause = putErr;
+        throw wrapped;
+      }
+
+      return blob.size;
     }
-
-    if (!magicChecked || loaded <= 0 || (expectedTotal > 0 && loaded !== expectedTotal)) {
-      throw new Error(`Descarga incompleta en ${file.label}`);
-    }
-
-    const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
-    const blob = new Blob(chunks, { type: contentType });
-    const headers = new Headers();
-    headers.set("Content-Type", contentType);
-    headers.set("Content-Length", String(blob.size));
-    const etag = resp.headers.get("ETag");
-    if (etag) headers.set("ETag", etag);
-    const cacheControl = resp.headers.get("Cache-Control");
-    if (cacheControl) headers.set("Cache-Control", cacheControl);
-    const expires = resp.headers.get("Expires");
-    if (expires) headers.set("Expires", expires);
-
-    await cache.put(
-      assetUrl,
-      new Response(blob, { status: 200, statusText: "OK", headers })
-    );
-    return blob.size;
   }
 
   async function startOfflinePackDownload() {
@@ -2170,7 +2323,8 @@
       }
       completedAll = offlinePackState.cachedIds.size === OFFLINE_PACK_FILES.length;
     } catch (err) {
-      if (isAbortLikeError(err)) {
+      const userAborted = Boolean(offlinePackAbort && offlinePackAbort.signal.aborted);
+      if (userAborted || (isAbortLikeError(err) && !err.offlineDiag)) {
         setOfflinePackMessage(
           "Descarga cancelada. Los archivos ya completados se conservan.",
           "warn"
@@ -2180,20 +2334,26 @@
         const has2D =
           offlinePackState.cachedIds.has("base") &&
           offlinePackState.cachedIds.has("detalle");
+        const detail = err && err.offlineDiag ? ` [${err.offlineDiag}]` : "";
         if (has2D) {
           setOfflinePackMessage(
-            "Cuota de almacenamiento llena al guardar el relieve 3D. Se conservan las cartas 2D, detalle y curvas offline; el 3D seguirá usando caché por zonas visitadas.",
+            `Cuota de almacenamiento llena al guardar el relieve 3D. Se conservan las cartas 2D, detalle y curvas offline; el 3D seguirá usando caché por zonas visitadas.${detail}`,
             "error"
           );
         } else {
           setOfflinePackMessage(
-            "Espacio insuficiente en el navegador para guardar todo el paquete (64 MB). Se conservan los archivos guardados y el caché automático por zonas visitadas.",
+            `Espacio insuficiente en el navegador para guardar todo el paquete (64 MB). Se conservan los archivos guardados y el caché automático por zonas visitadas.${detail}`,
             "error"
           );
         }
       } else {
         failedFileId = currentFileId;
-        const detail = err && err.message ? err.message : "error de red";
+        const detail =
+          err && err.message
+            ? err.message
+            : err && err.offlineDiag
+              ? err.offlineDiag
+              : "error de red";
         setOfflinePackMessage(`No se pudo completar la descarga (${detail}). Reintenta con conexión.`, "error");
       }
     } finally {
